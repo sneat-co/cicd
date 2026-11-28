@@ -106,20 +106,12 @@
       "enabled": false
     },
     {
-      "description": "Go major updates from v1 or later change the module path (/v2, /v3 ...). Renovate does not rewrite imports here and skips go mod tidy on majors, so CI fails until a person migrates the code. These PRs get their own group and never auto-merge, for our own modules too.",
+      "description": "Go major updates never auto-merge, ours and third-party alike. Renovate skips go mod tidy on majors (and we do not enable import-path rewriting, which runs an unpinned tool with the bot token), so a major branch fails the go.mod tidy check or needs import changes. They get their own group so they never stall the auto-merging groups.",
       "matchManagers": ["gomod"],
       "matchUpdateTypes": ["major"],
-      "matchCurrentVersion": ">=1.0.0",
-      "groupName": "go module path majors",
-      "groupSlug": "go-module-path-majors",
+      "groupName": "go majors",
+      "groupSlug": "go-majors",
       "automerge": false
-    },
-    {
-      "description": "v0 to v1 keeps the module path. Renovate skips go mod tidy on majors unless gomodUpdateImportPaths is set; for a new major below 2 that option installs and runs nothing, it only lets tidy run, so these bumps pass the go.mod tidy check and can auto-merge.",
-      "matchManagers": ["gomod"],
-      "matchUpdateTypes": ["major"],
-      "matchNewValue": "/^v1\\./",
-      "postUpdateOptions": ["gomodUpdateImportPaths"]
     }
   ]
 }
