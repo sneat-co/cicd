@@ -2,11 +2,12 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "minimumReleaseAge": "1 day",
   "internalChecksFilter": "strict",
+  "postUpdateOptions": ["gomodTidy"],
   "timezone": "Europe/Dublin",
   "env": {
-    "GOPRIVATE": "github.com/sneat-co/*,github.com/datatug/*",
-    "GONOPROXY": "github.com/sneat-co/*,github.com/datatug/*",
-    "GONOSUMDB": "github.com/sneat-co/*,github.com/datatug/*"
+    "GOPRIVATE": "github.com/sneat-co/*,github.com/datatug/*,github.com/sneat-dev/*",
+    "GONOPROXY": "github.com/sneat-co/*,github.com/datatug/*,github.com/sneat-dev/*",
+    "GONOSUMDB": "github.com/sneat-co/*,github.com/datatug/*,github.com/sneat-dev/*"
   },
   "schedule": [
     "* 0-3 * * 1"
@@ -103,6 +104,14 @@
       "matchPackageNames": ["github.com/sneat-co/**", "github.com/dal-go/**", "github.com/strongo/**", "github.com/datatug/**", "github.com/ingitdb/**", "github.com/bots-go-framework/**"],
       "matchUpdateTypes": ["digest"],
       "enabled": false
+    },
+    {
+      "description": "Go major updates never auto-merge, ours and third-party alike. Renovate skips go mod tidy on majors (and we do not enable import-path rewriting, which runs an unpinned tool with the bot token), so a major branch fails the go.mod tidy check or needs import changes. Each major gets its own ungrouped PR (groupName/groupSlug cleared), so it never stalls an auto-merging group or another major.",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["major"],
+      "groupName": null,
+      "groupSlug": null,
+      "automerge": false
     },
     {
       "description": "Hold firebase below 13 until @capacitor-firebase/authentication and the @sneat auth libraries accept it: they peer on firebase 12, and no CI job exercises sign-in.",
