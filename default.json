@@ -106,11 +106,11 @@
       "enabled": false
     },
     {
-      "description": "Go major updates never auto-merge, ours and third-party alike. Renovate skips go mod tidy on majors (and we do not enable import-path rewriting, which runs an unpinned tool with the bot token), so a major branch fails the go.mod tidy check or needs import changes. They get their own group so they never stall the auto-merging groups.",
+      "description": "Go major updates never auto-merge, ours and third-party alike. Renovate skips go mod tidy on majors (and we do not enable import-path rewriting, which runs an unpinned tool with the bot token), so a major branch fails the go.mod tidy check or needs import changes. Each major gets its own ungrouped PR (groupName/groupSlug cleared), so it never stalls an auto-merging group or another major.",
       "matchManagers": ["gomod"],
       "matchUpdateTypes": ["major"],
-      "groupName": "go majors",
-      "groupSlug": "go-majors",
+      "groupName": null,
+      "groupSlug": null,
       "automerge": false
     }
   ]
