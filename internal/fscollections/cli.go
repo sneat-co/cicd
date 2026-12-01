@@ -170,16 +170,16 @@ func Check(e *Emitted, snap *Snapshot, snapshotName string, w io.Writer) int {
 		for _, s := range p.Sites {
 			file, line := splitSite(s)
 			failures++
-			fmt.Fprintf(w, "::error file=%s,line=%s::Firestore path %q is not defined in sneat-co/sneat-datatug. Add its definition there, get the owner's approval of the layout, then regenerate %s. Read first: %s\n", file, line, shown, snapshotName, PrinciplesURL)
+			_, _ = fmt.Fprintf(w, "::error file=%s,line=%s::Firestore path %q is not defined in sneat-co/sneat-datatug. Add its definition there, get the owner's approval of the layout, then regenerate %s. Read first: %s\n", file, line, shown, snapshotName, PrinciplesURL)
 		}
 	}
 	for _, u := range e.Unresolved {
 		failures++
 		file, line := splitSite(u.Site)
-		fmt.Fprintf(w, "::error file=%s,line=%s::Cannot tell which Firestore path this builds (%s). The check fails closed: build the path from constants, or name it on a %s<path> -- <reason> comment; the path must be defined in sneat-co/sneat-datatug. Read first: %s\n", file, line, u.Reason, DirectivePrefix, PrinciplesURL)
+		_, _ = fmt.Fprintf(w, "::error file=%s,line=%s::Cannot tell which Firestore path this builds (%s). The check fails closed: build the path from constants, or name it on a %s<path> -- <reason> comment; the path must be defined in sneat-co/sneat-datatug. Read first: %s\n", file, line, u.Reason, DirectivePrefix, PrinciplesURL)
 	}
 	if guarded > 0 {
-		fmt.Fprintf(w, "firestore-collections: %d sites build an undefined spaceless ext/ path only when the space id is empty (emit lists them with their guard); not counted as findings\n", guarded)
+		_, _ = fmt.Fprintf(w, "firestore-collections: %d sites build an undefined spaceless ext/ path only when the space id is empty (emit lists them with their guard); not counted as findings\n", guarded)
 	}
 	return failures
 }
@@ -188,7 +188,7 @@ func Check(e *Emitted, snap *Snapshot, snapshotName string, w io.Writer) int {
 // 2 usage or load errors.
 func Main(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || (args[0] != "emit" && args[0] != "check") {
-		fmt.Fprintln(stderr, "usage: firestore-collections emit|check [-C dir] [-repo-root dir] [-tags list] [-snapshot file] [packages]")
+		_, _ = fmt.Fprintln(stderr, "usage: firestore-collections emit|check [-C dir] [-repo-root dir] [-tags list] [-snapshot file] [packages]")
 		return 2
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -210,18 +210,18 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	var snap *Snapshot
 	if args[0] == "check" {
 		if *snapshot == "" {
-			fmt.Fprintln(stderr, "check needs -snapshot")
+			_, _ = fmt.Fprintln(stderr, "check needs -snapshot")
 			return 2
 		}
 		var err error
 		if snap, err = LoadSnapshot(*snapshot); err != nil {
-			fmt.Fprintln(stderr, err)
+			_, _ = fmt.Fprintln(stderr, err)
 			return 2
 		}
 	}
 	e, err := Analyze(*dir, *root, *tags, patterns)
 	if err != nil {
-		fmt.Fprintf(stderr, "firestore-collections: cannot analyze (the check fails closed): %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "firestore-collections: cannot analyze (the check fails closed): %v\n", err)
 		return 2
 	}
 	if snap == nil {
@@ -235,7 +235,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		sites += len(p.Sites)
 	}
 	failures := Check(e, snap, filepath.Base(*snapshot), stdout)
-	fmt.Fprintf(stdout, "firestore-collections: %d paths at %d sites, %d unresolved, checked against %s (%s): %d findings\n",
+	_, _ = fmt.Fprintf(stdout, "firestore-collections: %d paths at %d sites, %d unresolved, checked against %s (%s): %d findings\n",
 		len(e.Paths), sites, len(e.Unresolved), filepath.Base(*snapshot), snap.Source, failures)
 	if failures > 0 {
 		return 1

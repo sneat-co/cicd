@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"flag"
 	"fmt"
 	"go/parser"
@@ -58,9 +60,10 @@ func safePath(p string) bool {
 	return p != "" && p != "." && filepath.ToSlash(filepath.Clean(p)) == p && !filepath.IsAbs(p) && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\*?[]{}\x00\r\n\t")
 }
 
-// encoding/json silently overwrites duplicate keys; reject them first.
-func uniqueJSON(d *json.Decoder) error {
-	t, err := d.Token()
+// Preserve decoded-name duplicate rejection at every depth, including unknown fields.
+// jsontext owns tokenization; legacy name decoding remains deliberate.
+func uniqueJSON(d *jsontext.Decoder) error {
+	t, err := manifestToken(d)
 	if err != nil {
 		return err
 	}
@@ -71,8 +74,8 @@ func uniqueJSON(d *json.Decoder) error {
 	switch delimiter {
 	case '{':
 		seen := map[string]bool{}
-		for d.More() {
-			k, err := d.Token()
+		for manifestMore(d) {
+			k, err := manifestToken(d)
 			if err != nil {
 				return err
 			}
@@ -89,7 +92,7 @@ func uniqueJSON(d *json.Decoder) error {
 			}
 		}
 	case '[':
-		for d.More() {
+		for manifestMore(d) {
 			if err := uniqueJSON(d); err != nil {
 				return err
 			}
@@ -97,7 +100,7 @@ func uniqueJSON(d *json.Decoder) error {
 	default:
 		return fmt.Errorf("unexpected JSON delimiter")
 	}
-	_, err = d.Token()
+	_, err = manifestToken(d)
 	return err
 }
 
@@ -110,16 +113,14 @@ func reviewReference(ref string) bool {
 
 func loadManifest(data []byte) (manifest, error) {
 	var m manifest
-	d := json.NewDecoder(bytes.NewReader(data))
+	d := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1())
 	if err := uniqueJSON(d); err != nil {
 		return m, err
 	}
-	if _, err := d.Token(); err != io.EOF {
+	if _, err := manifestToken(d); err != io.EOF {
 		return m, fmt.Errorf("manifest must contain one JSON value")
 	}
-	d = json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&m); err != nil {
+	if err := jsonv2.Unmarshal(data, &m, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true)); err != nil {
 		return m, err
 	}
 	if m.Version != 1 || m.Repositories == nil {
@@ -300,63 +301,63 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if flags.NArg() != 0 || *root == "" || !repositoryName.MatchString(*repo) || !safePath(*policy) {
-		fmt.Fprintln(stderr, "require --root, --repository and safe relative --manifest")
+		_, _ = fmt.Fprintln(stderr, "require --root, --repository and safe relative --manifest")
 		return 2
 	}
 	absolute, err := filepath.Abs(*root)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	absolute, err = filepath.EvalSymlinks(absolute)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	top, err := exec.Command("git", "-C", absolute, "rev-parse", "--show-toplevel").Output()
 	if err != nil || strings.TrimSpace(string(top)) != absolute {
-		fmt.Fprintln(stderr, "--root must be the Git repository root")
+		_, _ = fmt.Fprintln(stderr, "--root must be the Git repository root")
 		return 2
 	}
 	path := filepath.Join(absolute, filepath.FromSlash(*policy))
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil || real != path {
-		fmt.Fprintln(stderr, "manifest must be a readable nonsymlink inside target root")
+		_, _ = fmt.Fprintln(stderr, "manifest must be a readable nonsymlink inside target root")
 		return 2
 	}
 	if err := exec.Command("git", "-C", absolute, "ls-files", "--error-unmatch", "--", *policy).Run(); err != nil {
-		fmt.Fprintln(stderr, "manifest must be tracked")
+		_, _ = fmt.Fprintln(stderr, "manifest must be tracked")
 		return 2
 	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		fmt.Fprintln(stderr, "manifest must be a regular file")
+		_, _ = fmt.Fprintln(stderr, "manifest must be a regular file")
 		return 2
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	m, err := loadManifest(data)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	findings, err := check(absolute, *repo, m)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	hash := sha256.Sum256(data)
-	fmt.Fprintf(stdout, "Manifest SHA256: %x\n", hash)
+	_, _ = fmt.Fprintf(stdout, "Manifest SHA256: %x\n", hash)
 	if len(findings) > 0 {
 		for _, f := range findings {
-			fmt.Fprintln(stderr, f)
+			_, _ = fmt.Fprintln(stderr, f)
 		}
 		return 1
 	}
-	fmt.Fprintf(stdout, "Native Firestore import-site consistency passed for %s; independent exact-head review remains required. This is not universal runtime write protection.\n", *repo)
+	_, _ = fmt.Fprintf(stdout, "Native Firestore import-site consistency passed for %s; independent exact-head review remains required. This is not universal runtime write protection.\n", *repo)
 	return 0
 }
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
