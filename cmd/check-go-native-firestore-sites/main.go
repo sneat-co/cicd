@@ -300,63 +300,63 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if flags.NArg() != 0 || *root == "" || !repositoryName.MatchString(*repo) || !safePath(*policy) {
-		fmt.Fprintln(stderr, "require --root, --repository and safe relative --manifest")
+		_, _ = fmt.Fprintln(stderr, "require --root, --repository and safe relative --manifest")
 		return 2
 	}
 	absolute, err := filepath.Abs(*root)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	absolute, err = filepath.EvalSymlinks(absolute)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	top, err := exec.Command("git", "-C", absolute, "rev-parse", "--show-toplevel").Output()
 	if err != nil || strings.TrimSpace(string(top)) != absolute {
-		fmt.Fprintln(stderr, "--root must be the Git repository root")
+		_, _ = fmt.Fprintln(stderr, "--root must be the Git repository root")
 		return 2
 	}
 	path := filepath.Join(absolute, filepath.FromSlash(*policy))
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil || real != path {
-		fmt.Fprintln(stderr, "manifest must be a readable nonsymlink inside target root")
+		_, _ = fmt.Fprintln(stderr, "manifest must be a readable nonsymlink inside target root")
 		return 2
 	}
 	if err := exec.Command("git", "-C", absolute, "ls-files", "--error-unmatch", "--", *policy).Run(); err != nil {
-		fmt.Fprintln(stderr, "manifest must be tracked")
+		_, _ = fmt.Fprintln(stderr, "manifest must be tracked")
 		return 2
 	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		fmt.Fprintln(stderr, "manifest must be a regular file")
+		_, _ = fmt.Fprintln(stderr, "manifest must be a regular file")
 		return 2
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	m, err := loadManifest(data)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	findings, err := check(absolute, *repo, m)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	hash := sha256.Sum256(data)
-	fmt.Fprintf(stdout, "Manifest SHA256: %x\n", hash)
+	_, _ = fmt.Fprintf(stdout, "Manifest SHA256: %x\n", hash)
 	if len(findings) > 0 {
 		for _, f := range findings {
-			fmt.Fprintln(stderr, f)
+			_, _ = fmt.Fprintln(stderr, f)
 		}
 		return 1
 	}
-	fmt.Fprintf(stdout, "Native Firestore import-site consistency passed for %s; independent exact-head review remains required. This is not universal runtime write protection.\n", *repo)
+	_, _ = fmt.Fprintf(stdout, "Native Firestore import-site consistency passed for %s; independent exact-head review remains required. This is not universal runtime write protection.\n", *repo)
 	return 0
 }
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
