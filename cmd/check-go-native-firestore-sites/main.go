@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"flag"
 	"fmt"
 	"go/parser"
@@ -58,9 +60,10 @@ func safePath(p string) bool {
 	return p != "" && p != "." && filepath.ToSlash(filepath.Clean(p)) == p && !filepath.IsAbs(p) && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\*?[]{}\x00\r\n\t")
 }
 
-// encoding/json silently overwrites duplicate keys; reject them first.
-func uniqueJSON(d *json.Decoder) error {
-	t, err := d.Token()
+// Preserve decoded-name duplicate rejection at every depth, including unknown fields.
+// jsontext owns tokenization; legacy name decoding remains deliberate.
+func uniqueJSON(d *jsontext.Decoder) error {
+	t, err := manifestToken(d)
 	if err != nil {
 		return err
 	}
@@ -71,8 +74,8 @@ func uniqueJSON(d *json.Decoder) error {
 	switch delimiter {
 	case '{':
 		seen := map[string]bool{}
-		for d.More() {
-			k, err := d.Token()
+		for manifestMore(d) {
+			k, err := manifestToken(d)
 			if err != nil {
 				return err
 			}
@@ -89,7 +92,7 @@ func uniqueJSON(d *json.Decoder) error {
 			}
 		}
 	case '[':
-		for d.More() {
+		for manifestMore(d) {
 			if err := uniqueJSON(d); err != nil {
 				return err
 			}
@@ -97,7 +100,7 @@ func uniqueJSON(d *json.Decoder) error {
 	default:
 		return fmt.Errorf("unexpected JSON delimiter")
 	}
-	_, err = d.Token()
+	_, err = manifestToken(d)
 	return err
 }
 
@@ -110,16 +113,14 @@ func reviewReference(ref string) bool {
 
 func loadManifest(data []byte) (manifest, error) {
 	var m manifest
-	d := json.NewDecoder(bytes.NewReader(data))
+	d := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1())
 	if err := uniqueJSON(d); err != nil {
 		return m, err
 	}
-	if _, err := d.Token(); err != io.EOF {
+	if _, err := manifestToken(d); err != io.EOF {
 		return m, fmt.Errorf("manifest must contain one JSON value")
 	}
-	d = json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&m); err != nil {
+	if err := jsonv2.Unmarshal(data, &m, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true)); err != nil {
 		return m, err
 	}
 	if m.Version != 1 || m.Repositories == nil {
