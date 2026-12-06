@@ -1080,7 +1080,7 @@ ok "sneat-go bindings"
 sort "$rt/secret-flags.txt" > "$work/new-flags.txt"
 sed 's/.*/--set-secrets=&=&:latest/' "$fixtures/bound-secrets.txt" | sort > "$work/old-flags.txt"
 diff "$work/old-flags.txt" "$work/new-flags.txt" || fail "sneat-go binding set differs from today's"
-[ "$(wc -l < "$work/new-flags.txt" | tr -d ' ')" = "61" ] || fail "61 bindings expected"
+[ "$(wc -l < "$work/new-flags.txt" | tr -d ' ')" = "59" ] || fail "59 bindings expected"
 
 # Optional secrets that do not exist are skipped, as today.
 reset
