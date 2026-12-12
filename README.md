@@ -70,10 +70,40 @@ a few lines long and upgrades happen once.
 
 | Action | Purpose |
 |--------|---------|
+| `check-go-coverage` | [Require zero uncovered executable Go ranges](#go-coverage-actionscheck-go-coverage) in a tested module. |
 | `setup-pnpm-node` | Install pnpm + Node with pnpm-store cache and a frozen-lockfile install. The pnpm version comes from `packageManager` in the root `package.json`, else the `working-directory` one, else the `pnpm-version` input. The install step sets `PNPM_CONFIG_PM_ON_FAIL=ignore` so nested installs of GitHub-pinned dependencies (which pin their own `packageManager`) do not fail trying to switch pnpm versions. Used by `nx-ci.yml`, `playwright-e2e.yml`, `playwright-artifact-e2e.yml` and `cf-deploy.yml`. |
 | `check-peer-ranges` | Fail (or, by default, warn) when a `@sneat/*`/`@sneat-team/*` package declares a bare `^0.0.x`/`~0.0.x` `peerDependencies` range. Used by `nx-ci.yml`; standalone via `node actions/check-peer-ranges/check.mjs [directory]`. |
 | `go-module-tags` | Validate `{dir, version}` pairs against each module's `go.mod`, then create and push idempotent annotated `<dir>/v<version>` tags. Used by `go-module-tags.yml`; standalone via `GO_MODULE_TAGS_MODULES=... GITHUB_REPOSITORY=... actions/go-module-tags/tag-modules.sh`. |
 | `renovate-copilot-fix` | When CI fails on a Renovate pull request, comment a mention of the Copilot coding agent so it pushes a fix. One request per head commit, `max-attempts` per dependency version, then the label `renovate-needs-human`. See [Renovate Copilot fix](#renovate-copilot-fix-actionsrenovate-copilot-fix). Offline test: `actions/renovate-copilot-fix/renovate-copilot-fix.test.sh`. |
+
+## Go coverage (`actions/check-go-coverage`)
+
+Run the check once per module after the tests, with the same Go toolchain,
+build tags and environment. Pin the action to the reviewed commit.
+
+```yaml
+- run: go test -coverprofile=profile.cov ./...
+  working-directory: backend
+- uses: sneat-co/cicd/actions/check-go-coverage@<commit>
+  with:
+    module: backend
+```
+
+`module` defaults to the checkout root. `profile` defaults to `profile.cov`
+relative to that module and may also be absolute. Set `tags` to the same
+value as `go test -tags` if used. Callers own module discovery, checkout,
+dependency setup and test execution. The check uses Git, Go and Python 3
+on the runner with module downloads and Go workspaces disabled. It needs
+no credentials or write permissions.
+
+The selected Go files must match the tracked non-test files, excluding
+nested modules. Hidden variants fail the check. The local Go instrumenter
+supplies the expected executable ranges and statement counts, including
+columns. Missing or extra ranges fail. Any hit covers an exact repeated
+counter, and zero-statement ranges do not require hits. A header alone is
+valid only for a selected test-only module without production files.
+
+Run `python3 tests/test-check-go-coverage.py` for the offline integration tests.
 
 ## Renovate Copilot fix (`actions/renovate-copilot-fix`)
 

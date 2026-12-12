@@ -28,6 +28,9 @@ jobs:
       - name: Run peer-range check tests
         run: tests/test-check-peer-ranges.sh
 
+      - name: Test the offline Go coverage checker
+        run: python3 tests/test-check-go-coverage.py
+
       - name: Run go-module-tags tests
         run: tests/test-go-module-tags.sh
 
