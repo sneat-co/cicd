@@ -77,9 +77,9 @@ def check(profile, files):
             if previous != stmts:
                 sys.exit(f"Inconsistent statement count for {span}")
             spans[span] = stmts, seen or hits > 0
-    if files and not spans:
-        sys.exit("Missing coverage for Go sources")
     measured = {(span, n) for span, (n, _) in spans.items() if n}
+    if files and not measured:
+        sys.exit("Missing coverage for Go sources")
     mismatch = measured.symmetric_difference(executable_ranges(files))
     if mismatch:
         sys.exit("Go coverage does not match executable source ranges:\n" +

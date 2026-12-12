@@ -100,8 +100,9 @@ The selected Go files must match the tracked non-test files, excluding
 nested modules. Hidden variants fail the check. The local Go instrumenter
 supplies the expected executable ranges and statement counts, including
 columns. Missing or extra ranges fail. Any hit covers an exact repeated
-counter, and zero-statement ranges do not require hits. A header alone is
-valid only for a selected test-only module without production files.
+counter, and zero-statement ranges do not require hits. A module with
+production files must measure at least one statement. A header alone
+is valid only for a selected test-only module without production files.
 
 Run `python3 tests/test-check-go-coverage.py` for the offline integration tests.
 

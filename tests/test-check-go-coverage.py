@@ -113,6 +113,16 @@ func TestValue(t *testing.T) { if Value() != 7 { t.Fatal("wrong value") } }
         self.check(False, self.profile(*self.rows), "sub", "extra")
         self.check(False, self.profile(mode="broken"), "sub", "extra")
 
+    def test_production_module_cannot_have_only_zero_statement_rows(self):
+        self.source("sub/empty.go", "package nested\nfunc Empty() {}\n")
+        try:
+            subprocess.run(["go", "test", "-tags=extra", "-coverprofile=empty.cov", "./..."],
+                           cwd=self.root / "sub", env=self.env, check=True)
+            self.assertIn(" 0 0", (self.root / "sub/empty.cov").read_text())
+            self.assertIn("Missing coverage", self.check(False, "empty.cov", "sub", "extra"))
+        finally:
+            self.git("rm", "-q", "-f", "sub/empty.go")
+
 
 if __name__ == "__main__":
     unittest.main()
