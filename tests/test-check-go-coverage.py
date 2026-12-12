@@ -33,6 +33,11 @@ func TestValues(t *testing.T) {
 import "testing"
 func TestValue(t *testing.T) { if Value() != 7 { t.Fatal("wrong value") } }
 """)
+        cls.source("part/deep/code.go", "package deep\nfunc Value() int { return 9 }\n")
+        cls.source("part/deep/code_test.go", """package deep
+import "testing"
+func TestValue(t *testing.T) { if Value() != 9 { t.Fatal("wrong value") } }
+""")
         cls.source("sub/go.mod", "module nested\n\ngo 1.22\n")
         cls.source("sub/only_test.go", '//go:build extra\n\npackage nested\nimport "testing"\nfunc TestOK(t *testing.T) {}\n')
         subprocess.run(["go", "test", "-count=1", "-coverprofile=real.cov", "./..."],
@@ -50,9 +55,12 @@ func TestValue(t *testing.T) { if Value() != 7 { t.Fatal("wrong value") } }
         path.write_text(body)
         cls.git("add", name)
 
-    def check(self, expected, profile="real.cov", module=".", tags=""):
-        result = subprocess.run([sys.executable, CHECK, module, profile, tags], cwd=self.root,
-                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    def check(self, expected, profile="real.cov", module=".", tags="", subtree=None, **env):
+        cmd = [sys.executable, CHECK, module, profile, tags]
+        if subtree is not None:
+            cmd.append(subtree)
+        result = subprocess.run(cmd, cwd=self.root, env=dict(self.env, **env),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(result.returncode == 0, expected, result.stdout)
         return result.stdout
 
@@ -65,6 +73,7 @@ func TestValue(t *testing.T) { if Value() != 7 { t.Fatal("wrong value") } }
         self.assertFalse(any("types.go:" in r for r in self.rows))
         self.assertTrue(any(r.endswith(" 0 0") for r in self.rows))
         self.assertIn("zero uncovered", self.check(True))
+        self.assertIn("zero uncovered", self.check(True, subtree=""))
 
     def test_partial_file_or_wrong_statement_count(self):
         rows = [r for r in self.rows if "branch.go:" in r]
@@ -98,6 +107,52 @@ func TestValue(t *testing.T) { if Value() != 7 { t.Fatal("wrong value") } }
         for removed, source in [("other.go:", "other.go"), ("fixture/part/", "part/value.go")]:
             rows = [r for r in self.rows if removed not in r]
             self.assertIn(source, self.check(False, self.profile(*rows)))
+
+    def test_subtree_requires_all_descendants_and_only_them(self):
+        subprocess.run(["go", "test", "-coverprofile=part.cov", "./part/..."],
+                       cwd=self.root, env=self.env, check=True)
+        self.assertIn("./part/...", self.check(True, "part.cov", subtree="part"))
+        self.assertIn("branch.go", self.check(False, "part.cov"))
+        self.assertIn("Unexpected Go source", self.check(False, subtree="part"))
+        deep = next(r for r in self.rows if "/deep/code.go:" in r)
+        rest = [r for r in self.rows if r.startswith("fixture/part/") and r != deep]
+        for extra in [[], [deep[:-1] + "0"]]:
+            self.assertIn(deep.split()[0], self.check(False, self.profile(*rest, *extra), subtree="part"))
+        self.assertIn("./part/deep/...", self.check(True, self.profile(deep), subtree="part/deep"))
+
+    def test_subtree_rejects_nonliteral_paths_symlinks_and_nested_modules(self):
+        alias = self.root / "alias"
+        alias.symlink_to("part", target_is_directory=True)
+        try:
+            for path in [".", "../part", "part/../part", str(self.root / "part"), "p*",
+                         "part/...", "p...t", "missing", "alias", "alias/deep", "sub"]:
+                with self.subTest(path=path):
+                    self.assertIn("Invalid coverage subtree", self.check(False, subtree=path))
+        finally:
+            alias.unlink()
+        manifest = self.root / "part/nested/go.mod"
+        manifest.parent.mkdir()
+        manifest.write_text("module nested\n\ngo 1.22\n")
+        try:
+            self.assertIn("Invalid coverage subtree", self.check(False, subtree="part"))
+            self.git("add", "part/nested/go.mod")
+            self.assertIn("Invalid coverage subtree", self.check(False, subtree="part"))
+        finally:
+            self.git("rm", "-q", "-f", "--ignore-unmatch", "part/nested/go.mod")
+            manifest.unlink(missing_ok=True)
+
+    def test_subtree_catches_hidden_descendants(self):
+        self.source("part/deep/hidden.go", "//go:build extra\n\npackage deep\nfunc Hidden() {}\n")
+        try:
+            self.assertIn("hidden.go", self.check(False, subtree="part"))
+        finally:
+            self.git("rm", "-q", "-f", "part/deep/hidden.go")
+
+    def test_module_from_a_logical_working_directory(self):
+        with tempfile.TemporaryDirectory() as work:
+            link = Path(work) / "logical"
+            link.symlink_to(self.root, target_is_directory=True)
+            self.check(True, PWD=str(link))
 
     def test_hidden_build_variant_and_module_inventory(self):
         self.source("variant.go", "//go:build extra\n\npackage fixture\nfunc Extra() bool { return true }\n")

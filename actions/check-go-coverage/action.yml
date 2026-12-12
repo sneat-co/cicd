@@ -10,6 +10,9 @@ inputs:
   tags:
     description: Build tags used by go test
     default: ''
+  subtree:
+    description: Optional literal module subdirectory including all descendant packages
+    default: ''
 runs:
   using: composite
   steps:
@@ -19,4 +22,5 @@ runs:
         MODULE_DIR: ${{ inputs.module }}
         COVER_PROFILE: ${{ inputs.profile }}
         BUILD_TAGS: ${{ inputs.tags }}
-      run: python3 "$GITHUB_ACTION_PATH/check.py" "$MODULE_DIR" "$COVER_PROFILE" "$BUILD_TAGS"
+        SUBTREE: ${{ inputs.subtree }}
+      run: python3 "$GITHUB_ACTION_PATH/check.py" "$MODULE_DIR" "$COVER_PROFILE" "$BUILD_TAGS" "$SUBTREE"

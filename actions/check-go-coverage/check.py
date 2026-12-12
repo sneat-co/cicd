@@ -11,18 +11,31 @@ def output(*args):
     return subprocess.check_output(args, text=True)
 
 
-def inventory(tags):
+def inventory(tags, subtree):
     tracked = {Path(p) for p in output("git", "ls-files", "-z", "--", "*.go", "go.mod", "**/go.mod").split("\0") if p}
     if Path("go.mod") not in tracked:
         sys.exit("Expected a tracked go.mod in the selected directory")
     nested = {p.parent for p in tracked if p.name == "go.mod" and p.parent != Path(".")}
     expected = {p for p in tracked if p.suffix == ".go" and not p.name.endswith("_test.go")
                 and nested.isdisjoint(p.parents)}
+    pattern = "./..."
+    if subtree:
+        # A dedicated job can narrow the package root, never the files below
+        # it. Go treats "..." as a wildcard even within a path component.
+        root = Path(subtree)
+        expected = {p for p in expected if root in p.parents}
+        if ("..." in subtree or any(not re.fullmatch(r"[\w-][\w.-]*", part) for part in subtree.split("/"))
+                or not root.is_dir() or root.resolve() != Path.cwd() / root
+                or not expected or any(p.is_symlink() for p in expected)
+                or any(root in m.parents for m in nested) or any(root.rglob("go.mod"))):
+            sys.exit(f"Invalid coverage subtree: {subtree}")
+        pattern = f"./{root}/..."
+        print("Go coverage subtree:", pattern, flush=True)
 
     # Package import paths identify files in Go's profile. Compare the actual
     # source set separately, including any files hidden by platform or tags.
     template = r'{{.ImportPath}}{{"\t"}}{{.Dir}}{{range .GoFiles}}{{"\t"}}{{.}}{{end}}{{range .CgoFiles}}{{"\t"}}{{.}}{{end}}'
-    packages = output("go", "list", "-mod=readonly", "-tags=" + tags, "-f", template, "./...")
+    packages = output("go", "list", "-mod=readonly", "-tags=" + tags, "-f", template, pattern)
     if not packages.strip():
         sys.exit("No Go packages selected")
     files = {}
@@ -90,8 +103,12 @@ def check(profile, files):
     print(sum(n for n, _ in spans.values()), "statements, zero uncovered Go lines")
 
 
-if __name__ == "__main__":
-    module, profile, tags = sys.argv[1:]
+def main(module, profile, tags, subtree=""):
     os.chdir(module)
-    os.environ.update(GOWORK="off", GOPROXY="off", GONOPROXY="none")
-    check(profile, inventory(tags))
+    # Go uses a logical PWD when it points at the current working directory.
+    os.environ.update(PWD=os.getcwd(), GOWORK="off", GOPROXY="off", GONOPROXY="none")
+    check(profile, inventory(tags, subtree))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

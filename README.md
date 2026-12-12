@@ -104,6 +104,14 @@ counter, and zero-statement ranges do not require hits. A module with
 production files must measure at least one statement. A header alone
 is valid only for a selected test-only module without production files.
 
+For an extension job alongside a separate whole-module check, set
+`subtree: extensions/example` after running
+`go test -coverprofile=profile.cov ./extensions/example/...`. The action
+logs that scope and checks every descendant package. Supply one literal
+directory relative to the module, with tracked production files. Paths
+through symlinks, wildcards, nested modules and file exclusions are
+unsupported. Leave `subtree` empty to check the whole module.
+
 Run `python3 tests/test-check-go-coverage.py` for the offline integration tests.
 
 ## Renovate Copilot fix (`actions/renovate-copilot-fix`)
