@@ -57,7 +57,7 @@ a few lines long and upgrades happen once.
 
 | Workflow | Purpose | Key inputs |
 |----------|---------|-----------|
-| `go-ci.yml` | Lint (`gofmt` + `go vet`), `go test`, `go build` a Go module | `working-directory` (default `backend`); `gofmt` = `error` (default, fail on unformatted) / `warn` (annotate only) / `off` |
+| `go-ci.yml` | Lint (`gofmt` + `go vet`), `go test`, `go build` a Go module | `working-directory` (default `backend`), `gofmt` = `error` (default, fail on unformatted) / `warn` (annotate only) / `off`, `zero-uncovered-lines` (default `false`) |
 | `nx-ci.yml` | `pnpm install` + `nx run-many -t <targets>` | `working-directory` (default `frontend`), `targets` (default `lint test build`), `node-version`, `pnpm-version`, `peer-range-strict` (default `false`; gates bare `^0.0.x` peer ranges on `@sneat/*` packages when `true`) |
 | `playwright-e2e.yml` | Playwright e2e for an Nx app (with browser cache) | `working-directory`, `e2e-project-directory` (required), `project` (default `chromium`) |
 | `cf-deploy.yml` | Build a project (Astro landing, Nx app, or landing + assembled root-mounted app) and deploy to Cloudflare (Workers static assets) via wrangler | `working-directory` (default `frontend`), `build-command` (e.g. `pnpm build`; falls back to `pnpm exec nx build <build-target>` when empty), `build-target` (Nx fallback), `extra-install-directory` (second workspace to `pnpm install`, e.g. `.` or `frontend` for assembled apps), `cloudflare-account-id` (pass `${{ vars.CLOUDFLARE_ACCOUNT_ID }}`), `wrangler-config` (default `wrangler.jsonc`), `smoke-command` (optional post-deploy smoke), `setup-tinygo` (default `false`, installs TinyGo before the build for callers compiling Go to wasm), `tinygo-version` (default `0.41.1`); secret `CLOUDFLARE_API_TOKEN` |
@@ -70,10 +70,58 @@ a few lines long and upgrades happen once.
 
 | Action | Purpose |
 |--------|---------|
+| `check-go-coverage` | [Require zero uncovered executable Go ranges](#go-coverage-actionscheck-go-coverage) in a tested module. |
 | `setup-pnpm-node` | Install pnpm + Node with pnpm-store cache and a frozen-lockfile install. The pnpm version comes from `packageManager` in the root `package.json`, else the `working-directory` one, else the `pnpm-version` input. The install step sets `PNPM_CONFIG_PM_ON_FAIL=ignore` so nested installs of GitHub-pinned dependencies (which pin their own `packageManager`) do not fail trying to switch pnpm versions. Used by `nx-ci.yml`, `playwright-e2e.yml`, `playwright-artifact-e2e.yml` and `cf-deploy.yml`. |
 | `check-peer-ranges` | Fail (or, by default, warn) when a `@sneat/*`/`@sneat-team/*` package declares a bare `^0.0.x`/`~0.0.x` `peerDependencies` range. Used by `nx-ci.yml`; standalone via `node actions/check-peer-ranges/check.mjs [directory]`. |
 | `go-module-tags` | Validate `{dir, version}` pairs against each module's `go.mod`, then create and push idempotent annotated `<dir>/v<version>` tags. Used by `go-module-tags.yml`; standalone via `GO_MODULE_TAGS_MODULES=... GITHUB_REPOSITORY=... actions/go-module-tags/tag-modules.sh`. |
 | `renovate-copilot-fix` | When CI fails on a Renovate pull request, comment a mention of the Copilot coding agent so it pushes a fix. One request per head commit, `max-attempts` per dependency version, then the label `renovate-needs-human`. See [Renovate Copilot fix](#renovate-copilot-fix-actionsrenovate-copilot-fix). Offline test: `actions/renovate-copilot-fix/renovate-copilot-fix.test.sh`. |
+
+## Go coverage (`actions/check-go-coverage`)
+
+For a single public module, set `zero-uncovered-lines: true` in the
+reusable `go-ci.yml` workflow. Its test step generates one fresh profile
+with workspaces disabled and instruments all packages in the module.
+A test in one package can cover code in another. The pinned action checks
+the profile before the build. Checkout credentials are not persisted in this mode. The default
+keeps the existing `go test ./...` command.
+
+Run the check once per module after the tests, with the same Go toolchain,
+build tags and environment. Pin the action to the reviewed commit.
+
+```yaml
+- run: go test -coverpkg=./... -coverprofile=profile.cov ./...
+  working-directory: backend
+- uses: sneat-co/cicd/actions/check-go-coverage@<commit>
+  with:
+    module: backend
+```
+
+`module` defaults to the checkout root. `profile` defaults to `profile.cov`
+relative to that module and may also be absolute. Set `tags` to the same
+value as `go test -tags` if used. Callers own module discovery, checkout,
+dependency setup and test execution. The check uses Git, Go and Python 3
+on the runner with module downloads and Go workspaces disabled. It needs
+no credentials or write permissions.
+
+The selected Go files must match the tracked non-test files, excluding
+nested modules. Modules with tracked vendored Go dependencies are unsupported
+because Go omits the vendor tree from its package list. Hidden variants
+fail the check. The local Go instrumenter
+supplies the expected executable ranges and statement counts, including
+columns. Missing or extra ranges fail. Any hit covers an exact repeated
+counter, and zero-statement ranges do not require hits. A module with
+production files must measure at least one statement. A header alone
+is valid only for a selected test-only module without production files.
+
+For an extension job alongside a separate whole-module check, set
+`subtree: extensions/example` after running
+`go test -coverprofile=profile.cov ./extensions/example/...`. The action
+logs that scope and checks every descendant package. Supply one literal
+directory relative to the module, with tracked production files. Paths
+through symlinks, wildcards, nested modules and file exclusions are
+unsupported. Leave `subtree` empty to check the whole module.
+
+Run `python3 tests/test-check-go-coverage.py` for the offline integration tests.
 
 ## Renovate Copilot fix (`actions/renovate-copilot-fix`)
 

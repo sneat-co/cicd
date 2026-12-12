@@ -28,6 +28,9 @@ jobs:
       - name: Run peer-range check tests
         run: tests/test-check-peer-ranges.sh
 
+      - name: Test the offline Go coverage checker
+        run: python3 tests/test-check-go-coverage.py
+
       - name: Run go-module-tags tests
         run: tests/test-go-module-tags.sh
 
@@ -45,6 +48,14 @@ jobs:
     uses: ./.github/workflows/go-ci.yml
     with:
       working-directory: .
+
+  cross-package-coverage:
+    name: Verify coverage from another package
+    uses: ./.github/workflows/go-ci.yml
+    with:
+      working-directory: tests/fixtures/go-coverage
+      go-version-file: go.mod
+      zero-uncovered-lines: true
 
   # Runs the reusable Cloud Run deploy end to end with gcloud and docker
   # replaced by printing shims: nothing is authenticated, built, pushed or
