@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 CHECK = Path(__file__).resolve().parents[1] / "actions/check-go-coverage/check.py"
@@ -74,6 +75,28 @@ func TestValue(t *testing.T) { if Value() != 9 { t.Fatal("wrong value") } }
         self.assertTrue(any(r.endswith(" 0 0") for r in self.rows))
         self.assertIn("zero uncovered", self.check(True))
         self.assertIn("zero uncovered", self.check(True, subtree=""))
+
+    def test_reusable_workflow_coverage_is_opt_in(self):
+        workflow = (CHECK.parents[2] / ".github/workflows/go-ci.yml").read_text()
+        self.assertRegex(workflow, r"zero-uncovered-lines:\n(?: +[^\n]+\n)*? +type: boolean\n +default: false")
+        test, gate = workflow.split("      - name: Test\n")[1].split("      - name:", 1)
+        self.assertIn("ZERO_UNCOVERED_LINES: ${{ inputs.zero-uncovered-lines }}", test)
+        self.assertIn("if: ${{ inputs.zero-uncovered-lines }}", gate)
+        self.assertRegex(gate, r"uses: sneat-co/cicd/actions/check-go-coverage@[a-f0-9]{40}\n")
+        self.assertIn("module: ${{ inputs.working-directory }}", gate)
+        self.assertIn("profile: ${{ runner.temp }}/go-coverage.out", gate)
+        script = textwrap.dedent(test.split("run: |\n")[1])
+        for enabled in ("false", "true"):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as work:
+                env = dict(self.env, RUNNER_TEMP=work, ZERO_UNCOVERED_LINES=enabled)
+                result = subprocess.run(["bash", "-ec", script], cwd=self.root, env=env,
+                                        stdout=subprocess.PIPE, text=True, check=True)
+                self.assertRegex(result.stdout, r"(?m)^ok\s+fixture/part/deep\s")
+                profile = Path(work) / "go-coverage.out"
+                if enabled == "true":
+                    self.check(True, profile)
+                else:
+                    self.assertFalse(profile.exists())
 
     def test_partial_file_or_wrong_statement_count(self):
         rows = [r for r in self.rows if "branch.go:" in r]

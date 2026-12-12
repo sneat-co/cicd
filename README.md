@@ -57,7 +57,7 @@ a few lines long and upgrades happen once.
 
 | Workflow | Purpose | Key inputs |
 |----------|---------|-----------|
-| `go-ci.yml` | Lint (`gofmt` + `go vet`), `go test`, `go build` a Go module | `working-directory` (default `backend`); `gofmt` = `error` (default, fail on unformatted) / `warn` (annotate only) / `off` |
+| `go-ci.yml` | Lint (`gofmt` + `go vet`), `go test`, `go build` a Go module | `working-directory` (default `backend`), `gofmt` = `error` (default, fail on unformatted) / `warn` (annotate only) / `off`, `zero-uncovered-lines` (default `false`) |
 | `nx-ci.yml` | `pnpm install` + `nx run-many -t <targets>` | `working-directory` (default `frontend`), `targets` (default `lint test build`), `node-version`, `pnpm-version`, `peer-range-strict` (default `false`; gates bare `^0.0.x` peer ranges on `@sneat/*` packages when `true`) |
 | `playwright-e2e.yml` | Playwright e2e for an Nx app (with browser cache) | `working-directory`, `e2e-project-directory` (required), `project` (default `chromium`) |
 | `cf-deploy.yml` | Build a project (Astro landing, Nx app, or landing + assembled root-mounted app) and deploy to Cloudflare (Workers static assets) via wrangler | `working-directory` (default `frontend`), `build-command` (e.g. `pnpm build`; falls back to `pnpm exec nx build <build-target>` when empty), `build-target` (Nx fallback), `extra-install-directory` (second workspace to `pnpm install`, e.g. `.` or `frontend` for assembled apps), `cloudflare-account-id` (pass `${{ vars.CLOUDFLARE_ACCOUNT_ID }}`), `wrangler-config` (default `wrangler.jsonc`), `smoke-command` (optional post-deploy smoke), `setup-tinygo` (default `false`, installs TinyGo before the build for callers compiling Go to wasm), `tinygo-version` (default `0.41.1`); secret `CLOUDFLARE_API_TOKEN` |
@@ -77,6 +77,12 @@ a few lines long and upgrades happen once.
 | `renovate-copilot-fix` | When CI fails on a Renovate pull request, comment a mention of the Copilot coding agent so it pushes a fix. One request per head commit, `max-attempts` per dependency version, then the label `renovate-needs-human`. See [Renovate Copilot fix](#renovate-copilot-fix-actionsrenovate-copilot-fix). Offline test: `actions/renovate-copilot-fix/renovate-copilot-fix.test.sh`. |
 
 ## Go coverage (`actions/check-go-coverage`)
+
+For a single public module, set `zero-uncovered-lines: true` in the
+reusable `go-ci.yml` workflow. Its test step generates one fresh profile
+with workspaces disabled, then the pinned action verifies it before the
+build. Checkout credentials are not persisted in this mode. The default
+keeps the existing `go test ./...` command.
 
 Run the check once per module after the tests, with the same Go toolchain,
 build tags and environment. Pin the action to the reviewed commit.
