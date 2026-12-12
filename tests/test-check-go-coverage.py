@@ -85,6 +85,7 @@ func TestValue(t *testing.T) { if Value() != 9 { t.Fatal("wrong value") } }
         self.assertRegex(gate, r"uses: sneat-co/cicd/actions/check-go-coverage@[a-f0-9]{40}\n")
         self.assertIn("module: ${{ inputs.working-directory }}", gate)
         self.assertIn("profile: ${{ runner.temp }}/go-coverage.out", gate)
+        self.assertIn("-coverpkg=./...", test)
         script = textwrap.dedent(test.split("run: |\n")[1])
         for enabled in ("false", "true"):
             with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as work:

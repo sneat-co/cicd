@@ -80,15 +80,16 @@ a few lines long and upgrades happen once.
 
 For a single public module, set `zero-uncovered-lines: true` in the
 reusable `go-ci.yml` workflow. Its test step generates one fresh profile
-with workspaces disabled, then the pinned action verifies it before the
-build. Checkout credentials are not persisted in this mode. The default
+with workspaces disabled and instruments all packages in the module.
+A test in one package can cover code in another. The pinned action checks
+the profile before the build. Checkout credentials are not persisted in this mode. The default
 keeps the existing `go test ./...` command.
 
 Run the check once per module after the tests, with the same Go toolchain,
 build tags and environment. Pin the action to the reviewed commit.
 
 ```yaml
-- run: go test -coverprofile=profile.cov ./...
+- run: go test -coverpkg=./... -coverprofile=profile.cov ./...
   working-directory: backend
 - uses: sneat-co/cicd/actions/check-go-coverage@<commit>
   with:
@@ -103,7 +104,9 @@ on the runner with module downloads and Go workspaces disabled. It needs
 no credentials or write permissions.
 
 The selected Go files must match the tracked non-test files, excluding
-nested modules. Hidden variants fail the check. The local Go instrumenter
+nested modules. Modules with tracked vendored Go dependencies are unsupported
+because Go omits the vendor tree from its package list. Hidden variants
+fail the check. The local Go instrumenter
 supplies the expected executable ranges and statement counts, including
 columns. Missing or extra ranges fail. Any hit covers an exact repeated
 counter, and zero-statement ranges do not require hits. A module with
