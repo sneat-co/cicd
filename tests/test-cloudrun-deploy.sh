@@ -86,6 +86,9 @@ case "$1 $2 $3" in
   "run deploy "*)
     printf '%s\0' "$@" > "$d/deploy-argv"
     [ -f "$d/service_url" ] || echo "https://svc-abc-ew.a.run.app" > "$d/service_url" ;;
+  "run services get-iam-policy")
+    [ -z "${FAKE_RUN_POLICY_UNREADABLE:-}" ] || exit 1
+    if [ -f "$d/run-policy.json" ]; then cat "$d/run-policy.json"; else echo '{"bindings":[]}'; fi ;;
   "run services add-iam-policy-binding")
     [ -z "${FAKE_FAIL_INVOKER:-}" ] || exit 1 ;;
   "scheduler jobs describe") [ -f "$d/scheduler/$4" ] || exit 1 ;;
@@ -812,6 +815,37 @@ reset; prep_deploy
 run_step "$D" "${deploy_env[@]}" CRON_SWEEP_SECRET= SCHEDULER_JOB=svc-cron DRY_RUN=true
 ok "a dry run does not need the cron secret"
 has "$OUT" "[dry-run] CRON_SWEEP_SECRET is not set; a real deploy would stop here"
+
+# Only an unconditional binding for this exact identity avoids an IAM write.
+invoker="serviceAccount:cloud-tasks-invoker@test-proj.iam.gserviceaccount.com"
+reset; prep_deploy
+cat > "$fake/run-policy.json" <<JSON
+{"bindings":[{"role":"roles/run.invoker","members":["allUsers","$invoker"]}]}
+JSON
+run_step "$D" "${deploy_env[@]}" FAKE_FAIL_INVOKER=1
+ok "read-only deployer with existing invoker grant"
+has "$(calls)" "run services get-iam-policy svc --region=europe-west3 --project=test-proj --format=json"
+hasnt "$(calls)" "run services add-iam-policy-binding"
+has "$OUT" "Cloud Tasks invoker binding already present"
+hasnt "$OUT" "could not grant roles/run.invoker"
+
+# Different roles, principals and conditional grants are insufficient.
+reset; prep_deploy
+cat > "$fake/run-policy.json" <<JSON
+{"bindings":[
+  {"role":"roles/run.viewer","members":["$invoker"]},
+  {"role":"roles/run.invoker","members":["allUsers","${invoker}.other"]},
+  {"role":"roles/run.invoker","members":["$invoker"],"condition":{"expression":"false"}}
+]}
+JSON
+run_step "$D" "${deploy_env[@]}"
+ok "no unconditional invoker grant"
+has "$(calls)" "run services add-iam-policy-binding svc"
+
+reset; prep_deploy
+run_step "$D" "${deploy_env[@]}" FAKE_RUN_POLICY_UNREADABLE=1
+ok "an unreadable policy retains the best-effort grant"
+has "$(calls)" "run services add-iam-policy-binding svc"
 
 # The invoker grant is a warning with the exact command.
 reset; prep_deploy

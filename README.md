@@ -228,8 +228,10 @@ that another service owns:
 The workflow always sets `GOOGLE_CLOUD_PROJECT`, `FIREBASE_PROJECT_ID`,
 `CLOUD_TASKS_LOCATION` and `CLOUD_TASKS_INVOKER_SA`, sets `SNEAT_TASKS_BASE_URL`
 and `CLOUD_TASKS_OIDC_AUDIENCE` to the service's own URL (patching them in after
-the first-ever deploy), and grants `roles/run.invoker` on the service to the
-Cloud Tasks invoker account. `scheduler_job` creates or updates one Scheduler
+the first-ever deploy), and checks the service IAM policy for an unconditional
+`roles/run.invoker` binding for the Cloud Tasks invoker account. If the binding
+is present, the workflow skips the IAM write. If it is missing or the policy
+cannot be read, the workflow attempts the grant and warns on failure. `scheduler_job` creates or updates one Scheduler
 job authenticated with the GitHub secret `CRON_SWEEP_SECRET` by default. To use
 OIDC, set both `scheduler_oidc_service_account` and an explicit HTTPS
 `scheduler_oidc_audience`; the account must belong to the job's project. OIDC

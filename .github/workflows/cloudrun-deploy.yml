@@ -1249,10 +1249,15 @@ jobs:
               --project="${GCLOUD_PROJECT_ID}"
           fi
 
-          # Cloud Tasks pushes to the service as CLOUD_TASKS_INVOKER_SA. The
-          # service is also public today, so a failure here is a warning; the
-          # command is printed for someone with IAM rights.
-          if ! gcloud run services add-iam-policy-binding "${SERVICE_NAME}" \
+          # Avoid setIamPolicy when the direct, unconditional grant already exists.
+          # If the read fails, retain the best-effort grant and warning below.
+          if policy="$(gcloud run services get-iam-policy "${SERVICE_NAME}" \
+              --region="${GCLOUD_REGION}" --project="${GCLOUD_PROJECT_ID}" --format=json)" &&
+              jq -e --arg member "serviceAccount:${INVOKER_SA}" \
+                'any(.bindings[]?; .role == "roles/run.invoker" and .condition == null and any(.members[]?; . == $member))' \
+                <<< "$policy" >/dev/null; then
+            echo "Cloud Tasks invoker binding already present on ${SERVICE_NAME}. Skipping IAM write."
+          elif ! gcloud run services add-iam-policy-binding "${SERVICE_NAME}" \
               --region="${GCLOUD_REGION}" \
               --member="serviceAccount:${INVOKER_SA}" \
               --role=roles/run.invoker \
