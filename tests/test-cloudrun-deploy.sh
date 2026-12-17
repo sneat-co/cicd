@@ -169,7 +169,7 @@ cond() { yq -r ".jobs.deploy.steps[] | select(.name == \"$1\") | .if" "$workflow
 [ "$(cond 'Configure Cloud Scheduler job')" = "inputs.scheduler_job != ''" ] || fail "scheduler step must run only when scheduler_job is set"
 [ "$(cond 'Configure Firestore expiry policies')" = "inputs.firestore_ttls != ''" ] || fail "ttl step must run only when firestore_ttls is set"
 [ "$(cond 'Build binary from source')" = "inputs.prebuilt_image == '' && inputs.ci_run_id == '' && inputs.go_build_cmd != '' && !inputs.dry_run" ] || fail "source build condition"
-[ "$(cond 'Mint private Go dependency token')" = "inputs.prebuilt_image == '' && inputs.private_go_dependencies && !inputs.dry_run" ] || fail "private Go dependency condition"
+[ "$(cond 'Mint private Go dependency token')" = "inputs.prebuilt_image == '' && inputs.ci_run_id == '' && inputs.go_build_cmd != '' && inputs.private_go_dependencies && !inputs.dry_run" ] || fail "private Go dependency condition"
 [ "$(cond 'Verify canonical CI artifact source')" = "inputs.ci_run_id != ''" ] || fail "reuse must retain applicable source-event checks"
 [ "$(cond 'Check prebuilt image exists')" = "inputs.prebuilt_image != ''" ] || fail "immutable image existence check must include dry run"
 for step in 'Download validated binary' 'Verify validated binary'; do
@@ -179,7 +179,7 @@ for step in 'Set up Go for source build' 'Build binary from source'; do
   [ "$(cond "$step")" = "inputs.prebuilt_image == '' && inputs.ci_run_id == '' && inputs.go_build_cmd != '' && !inputs.dry_run" ] || fail "reuse must skip $step"
 done
 for step in 'Mint private Go dependency token' 'Mint private readmeads dependency token' 'Configure private Go dependency credentials'; do
-  [ "$(cond "$step")" = "inputs.prebuilt_image == '' && inputs.private_go_dependencies && !inputs.dry_run" ] || fail "reuse must skip $step"
+  [ "$(cond "$step")" = "inputs.prebuilt_image == '' && inputs.ci_run_id == '' && inputs.go_build_cmd != '' && inputs.private_go_dependencies && !inputs.dry_run" ] || fail "reuse must skip $step"
 done
 for step in 'Configure Docker for Artifact Registry' 'Build Docker image' 'Push Docker image'; do
   [ "$(cond "$step")" = "inputs.prebuilt_image == ''" ] || fail "reuse must skip $step"
@@ -222,11 +222,12 @@ reset; run_step "$E"; ok "legacy-only exact configuration absent"
 reset; run_step "$E" PRIVATE_GIT_REPOSITORIES=github.com/new-owner/private-module; bad "exact list without secret name"
 reset; run_step "$E" PRIVATE_GIT_REPOSITORY_SECRET=READ_MODULE; bad "secret name without exact list"
 reset; run_step "$E" PRIVATE_GIT_REPOSITORIES=github.com/new-owner/private-module PRIVATE_GIT_REPOSITORY_SECRET='not/a/name'; bad "invalid inherited secret name"
-for repository in github.com github.com/owner https://github.com/owner/repo github.com:443/owner/repo github.com/owner/repo/child github.com/owner/repo.git github.com/owner/repo.GIT github.com/../repo github.com/owner/repo?query github.com/owner/repo/; do
+for repository in github.com github.com/owner https://github.com/owner/repo github.com:443/owner/repo github.com/owner/repo/child github.com/owner/repo.git github.com/owner/repo.GIT github.com/../repo github.com/owner/repo?query github.com/owner/repo/ github.com/datatug/backend.git/child; do
   reset; run_step "$E" PRIVATE_GIT_REPOSITORIES="$repository" PRIVATE_GIT_REPOSITORY_SECRET=READ_MODULE; bad "invalid exact repository $repository"
 done
-for repository in github.com/SNEAT-CO/private-module github.com/sneat-dev/private-module github.com/DATATUG/BACKEND github.com/datatug/backend.git/child github.com/datatug/datatug-core github.com/datatug/datatug-cli github.com/sneat-dev/readmeads; do
+for repository in github.com/SNEAT-CO/private-module github.com/sneat-dev/private-module github.com/DATATUG/BACKEND github.com/datatug/datatug-core github.com/datatug/datatug-cli github.com/sneat-dev/readmeads; do
   reset; run_step "$E" PRIVATE_GIT_REPOSITORIES="$repository" PRIVATE_GIT_REPOSITORY_SECRET=READ_MODULE PRIVATE_GO_DEPENDENCIES=true; bad "overlapping legacy or App route $repository"
+  has "$OUT" "Overlapping credential scopes"
 done
 reset; run_step "$E" PRIVATE_GIT_REPOSITORIES=github.com/new-owner/private-module PRIVATE_GIT_REPOSITORY_SECRET=READ_MODULE PRIVATE_GO_DEPENDENCIES=true DRY_RUN=true; ok "keyless dry-run validates syntax"
 has "$OUT" "access are not proved"

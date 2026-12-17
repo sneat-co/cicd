@@ -662,7 +662,7 @@ jobs:
 
       - name: Mint private Go dependency token
         id: private_go
-        if: inputs.prebuilt_image == '' && inputs.private_go_dependencies && !inputs.dry_run
+        if: inputs.prebuilt_image == '' && inputs.ci_run_id == '' && inputs.go_build_cmd != '' && inputs.private_go_dependencies && !inputs.dry_run
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: Iv23li26w131Kv6u3IdM
@@ -675,7 +675,7 @@ jobs:
       # the same SneatReleaser installation reads it, as consumer CI does.
       - name: Mint private readmeads dependency token
         id: private_go_readmeads
-        if: inputs.prebuilt_image == '' && inputs.private_go_dependencies && !inputs.dry_run
+        if: inputs.prebuilt_image == '' && inputs.ci_run_id == '' && inputs.go_build_cmd != '' && inputs.private_go_dependencies && !inputs.dry_run
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: Iv23li26w131Kv6u3IdM
@@ -685,7 +685,7 @@ jobs:
           permission-contents: read
 
       - name: Configure private Go dependency credentials
-        if: inputs.prebuilt_image == '' && inputs.private_go_dependencies && !inputs.dry_run
+        if: inputs.prebuilt_image == '' && inputs.ci_run_id == '' && inputs.go_build_cmd != '' && inputs.private_go_dependencies && !inputs.dry_run
         env:
           BACKEND_DEPENDENCY_TOKEN: ${{ steps.private_go.outputs.token }}
           SNEAT_DEPENDENCY_TOKEN: ${{ secrets.SNEAT_CI_READWRITE_TOKEN }}
