@@ -178,7 +178,7 @@ done
 for step in 'Set up Go for source build' 'Build binary from source'; do
   [ "$(cond "$step")" = "inputs.prebuilt_image == '' && inputs.ci_run_id == '' && inputs.go_build_cmd != '' && !inputs.dry_run" ] || fail "reuse must skip $step"
 done
-for step in 'Mint private Go dependency token' 'Configure private Go dependency credentials'; do
+for step in 'Mint private Go dependency token' 'Mint private readmeads dependency token' 'Configure private Go dependency credentials'; do
   [ "$(cond "$step")" = "inputs.prebuilt_image == '' && inputs.private_go_dependencies && !inputs.dry_run" ] || fail "reuse must skip $step"
 done
 for step in 'Configure Docker for Artifact Registry' 'Build Docker image' 'Push Docker image'; do
@@ -225,7 +225,7 @@ reset; run_step "$E" PRIVATE_GIT_REPOSITORIES=github.com/new-owner/private-modul
 for repository in github.com github.com/owner https://github.com/owner/repo github.com:443/owner/repo github.com/owner/repo/child github.com/owner/repo.git github.com/owner/repo.GIT github.com/../repo github.com/owner/repo?query github.com/owner/repo/; do
   reset; run_step "$E" PRIVATE_GIT_REPOSITORIES="$repository" PRIVATE_GIT_REPOSITORY_SECRET=READ_MODULE; bad "invalid exact repository $repository"
 done
-for repository in github.com/SNEAT-CO/private-module github.com/sneat-dev/private-module github.com/DATATUG/BACKEND github.com/datatug/backend.git/child github.com/datatug/datatug-core; do
+for repository in github.com/SNEAT-CO/private-module github.com/sneat-dev/private-module github.com/DATATUG/BACKEND github.com/datatug/backend.git/child github.com/datatug/datatug-core github.com/datatug/datatug-cli github.com/sneat-dev/readmeads; do
   reset; run_step "$E" PRIVATE_GIT_REPOSITORIES="$repository" PRIVATE_GIT_REPOSITORY_SECRET=READ_MODULE PRIVATE_GO_DEPENDENCIES=true; bad "overlapping legacy or App route $repository"
 done
 reset; run_step "$E" PRIVATE_GIT_REPOSITORIES=github.com/new-owner/private-module PRIVATE_GIT_REPOSITORY_SECRET=READ_MODULE PRIVATE_GO_DEPENDENCIES=true DRY_RUN=true; ok "keyless dry-run validates syntax"
@@ -251,7 +251,7 @@ credential_output() (
   printf 'protocol=%s\nhost=%s\npath=%s\n\n' "$1" "$2" "$3" | env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null || true
 )
 reset; : > "$work/gh_env"
-run_step 'Configure private Go dependency credentials' BACKEND_DEPENDENCY_TOKEN=DATATUG_SYNTHETIC SNEAT_DEPENDENCY_TOKEN=SNEAT_SYNTHETIC; ok "existing legacy helper configuration"
+run_step 'Configure private Go dependency credentials' BACKEND_DEPENDENCY_TOKEN=DATATUG_SYNTHETIC SNEAT_DEPENDENCY_TOKEN=SNEAT_SYNTHETIC READMEADS_DEPENDENCY_TOKEN=READMEADS_SYNTHETIC; ok "existing legacy helper configuration"
 run_step "$C" EXACT_REPOSITORIES='github.com/new-owner/private-module,ghe.example.com/team/module' EXACT_REPOSITORY_TOKEN=EXACT_SYNTHETIC GIT_CONFIG_COUNT=3 PRIVATE_GO_DEPENDENCIES=true; ok "append exact helper without overwriting existing routes"
 hasnt "$(cat "$work/gh_env")" EXACT_SYNTHETIC
 for path in new-owner/private-module new-owner/private-module.git; do
@@ -262,6 +262,13 @@ has "$(credential_output https github.com sneat-co/existing)" 'password=SNEAT_SY
 has "$(credential_output https github.com sneat-dev/existing)" 'password=SNEAT_SYNTHETIC'
 has "$(credential_output https github.com datatug/backend)" 'password=DATATUG_SYNTHETIC'
 has "$(credential_output https github.com datatug/datatug-core.git)" 'password=DATATUG_SYNTHETIC'
+has "$(credential_output https github.com datatug/datatug-cli)" 'password=DATATUG_SYNTHETIC'
+for path in sneat-dev/readmeads sneat-dev/readmeads.git; do
+  has "$(credential_output https github.com "$path")" 'password=READMEADS_SYNTHETIC'
+done
+for path in sneat-dev/readmeads-suffix sneat-dev/readmeads/child; do
+  hasnt "$(credential_output https github.com "$path")" 'READMEADS_SYNTHETIC'
+done
 for path in new-owner/private-module/child new-owner/private-module.git/child new-owner/private-module-suffix new-owner/private-module.git.evil new-owner/sibling NEW-OWNER/private-module new-owner/private-module/../sibling; do
   [ -z "$(credential_output https github.com "$path")" ] || fail "foreign exact recipient $path got credentials"
 done

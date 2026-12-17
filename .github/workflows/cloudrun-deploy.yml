@@ -585,7 +585,7 @@ jobs:
           fi
           PRIVATE_GIT_HOSTS=""
           if [ "${PRIVATE_GO_DEPENDENCIES:-false}" = true ]; then
-            PRIVATE_GIT_HOSTS='github.com/sneat-co,github.com/sneat-dev,github.com/datatug/backend,github.com/datatug/datatug-core'
+            PRIVATE_GIT_HOSTS='github.com/sneat-co,github.com/sneat-dev,github.com/datatug/backend,github.com/datatug/datatug-core,github.com/datatug/datatug-cli'
           fi
           while IFS= read -r raw; do
             prefix="$(printf '%s' "$raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
@@ -668,7 +668,20 @@ jobs:
           client-id: Iv23li26w131Kv6u3IdM
           private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
           owner: datatug
-          repositories: backend,datatug-core
+          repositories: backend,datatug-core,datatug-cli
+          permission-contents: read
+
+      # sneat-dev/readmeads is not readable with SNEAT_CI_READWRITE_TOKEN (403);
+      # the same SneatReleaser installation reads it, as consumer CI does.
+      - name: Mint private readmeads dependency token
+        id: private_go_readmeads
+        if: inputs.prebuilt_image == '' && inputs.private_go_dependencies && !inputs.dry_run
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23li26w131Kv6u3IdM
+          private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
+          owner: sneat-dev
+          repositories: readmeads
           permission-contents: read
 
       - name: Configure private Go dependency credentials
@@ -676,10 +689,11 @@ jobs:
         env:
           BACKEND_DEPENDENCY_TOKEN: ${{ steps.private_go.outputs.token }}
           SNEAT_DEPENDENCY_TOKEN: ${{ secrets.SNEAT_CI_READWRITE_TOKEN }}
+          READMEADS_DEPENDENCY_TOKEN: ${{ steps.private_go_readmeads.outputs.token }}
         run: |
           set -euo pipefail
           # GITHUB_ENV is ephemeral runner state, never a repository Git config.
-          printf 'BACKEND_DEPENDENCY_TOKEN=%s\nSNEAT_DEPENDENCY_TOKEN=%s\n' "$BACKEND_DEPENDENCY_TOKEN" "$SNEAT_DEPENDENCY_TOKEN" >> "$GITHUB_ENV"
+          printf 'BACKEND_DEPENDENCY_TOKEN=%s\nSNEAT_DEPENDENCY_TOKEN=%s\nREADMEADS_DEPENDENCY_TOKEN=%s\n' "$BACKEND_DEPENDENCY_TOKEN" "$SNEAT_DEPENDENCY_TOKEN" "$READMEADS_DEPENDENCY_TOKEN" >> "$GITHUB_ENV"
           cat >> "$GITHUB_ENV" <<'ENV'
           GIT_CONFIG_COUNT=3
           GIT_CONFIG_KEY_0=credential.https://github.com.useHttpPath
@@ -696,7 +710,8 @@ jobs:
             done
             [ "$protocol" = https ] && [ "$host" = github.com ] || exit 0
             case "$path" in
-              datatug/backend|datatug/backend.git|datatug/datatug-core|datatug/datatug-core.git) token="$BACKEND_DEPENDENCY_TOKEN";;
+              datatug/backend|datatug/backend.git|datatug/datatug-core|datatug/datatug-core.git|datatug/datatug-cli|datatug/datatug-cli.git) token="$BACKEND_DEPENDENCY_TOKEN";;
+              sneat-dev/readmeads|sneat-dev/readmeads.git) token="$READMEADS_DEPENDENCY_TOKEN";;
               sneat-co/*|sneat-dev/*) token="$SNEAT_DEPENDENCY_TOKEN";;
               *) exit 0;;
             esac

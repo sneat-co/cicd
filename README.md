@@ -464,8 +464,11 @@ Only HTTPS exact repository paths or optional terminal `.git` receive the token;
 children, siblings, foreign hosts, malformed paths and other protocols do not.
 The syntax and case-insensitive overlap contract follows `strongo/cicd`'s exact
 repository credential mode. With `private_go_dependencies: true`, overlapping
-Sneat namespace or exact DataTug backend/Core routes are rejected rather than
-silently retaining another credential for the same recipient. Legacy-only
+Sneat namespace or exact DataTug backend/Core/CLI routes are rejected rather
+than silently retaining another credential for the same recipient. The built-in
+mode mints two SneatReleaser App tokens (contents read): one for DataTug
+backend, Core and CLI, and one for `sneat-dev/readmeads`, which the Sneat token
+cannot read; other `sneat-co/*` and `sneat-dev/*` paths use the Sneat token. Legacy-only
 callers retain their existing behavior. The new helper appends process Git
 configuration without overwriting declared built-in legacy routes; exact-only
 mode clears ambient helper fallback even when process configuration already has
