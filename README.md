@@ -75,6 +75,7 @@ a few lines long and upgrades happen once.
 | `check-peer-ranges` | Fail (or, by default, warn) when a `@sneat/*`/`@sneat-team/*` package declares a bare `^0.0.x`/`~0.0.x` `peerDependencies` range. Used by `nx-ci.yml`; standalone via `node actions/check-peer-ranges/check.mjs [directory]`. |
 | `go-module-tags` | Validate `{dir, version}` pairs against each module's `go.mod`, then create and push idempotent annotated `<dir>/v<version>` tags. Used by `go-module-tags.yml`; standalone via `GO_MODULE_TAGS_MODULES=... GITHUB_REPOSITORY=... actions/go-module-tags/tag-modules.sh`. |
 | `renovate-copilot-fix` | When CI fails on a Renovate pull request, comment a mention of the Copilot coding agent so it pushes a fix. One request per head commit, `max-attempts` per dependency version, then the label `renovate-needs-human`. See [Renovate Copilot fix](#renovate-copilot-fix-actionsrenovate-copilot-fix). Offline test: `actions/renovate-copilot-fix/renovate-copilot-fix.test.sh`. |
+| `renovate-copilot-refresh` | Bring a passing Copilot repair up to date without losing its changes. GitHub still applies branch protection and controls the merge. |
 
 ## Go coverage (`actions/check-go-coverage`)
 
@@ -130,7 +131,8 @@ Event-driven (no schedule): a caller workflow runs the action after a failed
 with the failing jobs, using `COPILOT_TRIGGER_TOKEN` (a fine-grained PAT of a user
 with a Copilot seat, Pull requests: read and write, kept as an org Actions secret;
 a fine-grained token covers one owner, so each org needs its own token and secret)
-for that one comment only. Every read uses the workflow token, no pull request code
+for that one comment. The separate refresh action uses the same secret only for
+GitHub’s update-branch API. Every read uses the workflow token, no pull request code
 is checked out, and without the secret it only reports what it would request.
 
 Caller `.github/workflows/renovate-copilot-fix.yml` (list every workflow of the
@@ -175,6 +177,26 @@ jobs:
           copilot-trigger-token: ${{ secrets.COPILOT_TRIGGER_TOKEN }}
           check-hint: go vet ./... && go test ./...
           pr: ${{ inputs.pr }}
+
+  refresh-repair:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' &&
+      ((github.event.workflow_run.event == 'pull_request' &&
+        startsWith(github.event.workflow_run.head_branch, 'renovate/')) ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    steps:
+      - uses: sneat-co/cicd/actions/renovate-copilot-refresh@<reviewed-commit>
+        with:
+          copilot-trigger-token: ${{ secrets.COPILOT_TRIGGER_TOKEN }}
 ```
 
 Inputs: `copilot-trigger-token`, `check-hint` (what Copilot should run before
@@ -182,9 +204,26 @@ pushing; default "the repository's own build and test commands"), `max-attempts`
 (default `2`), `pr` (manual runs: one pull request number; empty sweeps every open
 Renovate pull request whose newest `pull_request` run of any workflow failed).
 
-Limits: only `pull_request` runs are handled (a Renovate pull request that fails
-only in a merge queue gets no request), and once Copilot commits to a Renovate
-branch Renovate stops rebasing it. Copilot's pushes wait for "Approve and run
+The refresh job needs a reviewed full commit SHA in its `uses` line. Include
+the CI workflow that runs on a default-branch push in the watched list.
+After a successful Renovate pull-request run it checks that exact head.
+After a successful default-branch run it checks open repairs in the same repository,
+so an earlier green repair can catch up when another PR lands first.
+
+Only same-repository, open, non-draft Renovate PRs with auto-merge enabled
+by Renovate are candidates. A verified Copilot repair must still be the
+last non-merge commit. A co-author trailer also needs a GitHub-signed commit
+during that author's Copilot session. Subsequent merges must be GitHub-signed updates
+from the base, including any resolutions made in GitHub’s conflict editor.
+The resulting head must pass CI in either case. The action skips `renovate-needs-human`, conflicts,
+and incomplete or failing GitHub Actions checks. At least one job must pass.
+Set the optional `required-check` input to the aggregate job name (for
+example `ci-ok`) to require exactly one explicit success for that gate.
+The action rechecks opt-in and requests an update with `expected_head_sha`
+only when behind. It never force-pushes, approves, enables auto-merge or
+merges a PR. The updated branch runs CI again under the repository’s rules.
+
+A failure only in a merge queue gets no repair request. Copilot's pushes wait for "Approve and run
 workflows" unless the repository's Settings > Copilot > cloud agent > "Require
 approval for workflow runs" is off.
 
