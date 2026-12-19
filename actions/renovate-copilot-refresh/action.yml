@@ -1,0 +1,31 @@
+name: Refresh Renovate repairs
+description: Preserve a passing Copilot repair when Renovate stops rebasing its auto-merge PR.
+inputs:
+  copilot-trigger-token:
+    description: PR-write user token for update-branch only. Use the same token as renovate-copilot-fix.
+    required: true
+  required-check:
+    description: Optional aggregate GitHub Actions job that must explicitly succeed, for example ci-ok.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Refresh eligible Renovate branches
+      if: >-
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        ((github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          startsWith(github.event.workflow_run.head_branch, 'renovate/') &&
+          github.event.workflow_run.head_sha != '') ||
+         (github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == github.event.repository.default_branch))
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        UPDATE_TOKEN: ${{ inputs.copilot-trigger-token }}
+        REQUIRED_CHECK: ${{ inputs.required-check }}
+        BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        PR_HEAD: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_sha || '' }}
+      run: python3 -I "$GITHUB_ACTION_PATH/refresh_renovate.py"
