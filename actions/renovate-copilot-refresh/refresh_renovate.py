@@ -28,16 +28,42 @@ def eligible(pr, head):
     )
 
 
-def repaired(commits):
-    # A previous update-branch can leave merge commits after the fix.
+def repaired(commits, pr, get):
+    # Only skip signed GitHub updates along the first-parent chain. A manual
+    # merge must not hide a later edit or an unrelated second parent.
+    expected = pr["head"]["sha"]
     for item in reversed(commits):
-        if len(item["parents"]) == 2:
-            continue
         commit = item["commit"]
-        return commit["verification"]["verified"] and (
-            (item["author"] or {}).get("login") == "Copilot"
-            or COPILOT_TRAILER in commit["message"].splitlines()
-        )
+        if item["sha"] != expected or not commit["verification"]["verified"]:
+            return False
+        author = (item["author"] or {}).get("login")
+        github = (item["committer"] or {}).get("login") == "web-flow"
+        if len(item["parents"]) == 2:
+            message = f"Merge branch '{BASE}' into {pr['head']['ref']}"
+            if not github or commit["message"] != message:
+                return False
+            parent = item["parents"][1]["sha"]
+            if get(f"compare/{quote(BASE, safe='')}...{parent}?per_page=1")["ahead_by"]:
+                return False
+            expected = item["parents"][0]["sha"]
+            continue
+        if len(item["parents"]) != 1:
+            return False
+        if author == "Copilot":
+            return True
+        if not github or not author or COPILOT_TRAILER not in commit["message"].splitlines():
+            return False
+        # The trailer alone is arbitrary text. Corroborate it with GitHub's
+        # Copilot activity for the credited user at the signed commit time.
+        when = commit["committer"]["date"]
+        active = False
+        for event in get(f"issues/{pr['number']}/timeline?per_page=100"):
+            if event.get("created_at", "") > when:
+                continue
+            if event["event"].startswith("copilot_work_"):
+                active = (event["event"] == "copilot_work_started" and
+                          (event.get("actor") or {}).get("login") == author)
+        return active
     return False
 
 
@@ -62,7 +88,7 @@ def refresh(pr, get, update):
         return
     path = f'pulls/{pr["number"]}'
     commits = get(f"{path}/commits?per_page=100")
-    if not commits or commits[-1]["sha"] != head or not repaired(commits):
+    if not repaired(commits, pr, get):
         return
     if not get(f"compare/{quote(BASE, safe='')}...{head}?per_page=1")["behind_by"]:
         return
@@ -91,7 +117,11 @@ def main():
     target = os.environ.get("PR_HEAD")
 
     def get(path, *args):
-        return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{path}", *args]))
+        cmd = ["gh", "api", f"repos/{repo}/{path}"]
+        if "/timeline?" in path:
+            pages = json.loads(subprocess.check_output(cmd + ["--paginate", "--slurp"]))
+            return [event for page in pages for event in page]
+        return json.loads(subprocess.check_output(cmd + list(args)))
 
     def update(path, head):
         if not token:

@@ -182,8 +182,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' &&
       ((github.event.workflow_run.event == 'pull_request' &&
-        github.event.workflow_run.conclusion == 'success' &&
         startsWith(github.event.workflow_run.head_branch, 'renovate/')) ||
        (github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_branch == github.event.repository.default_branch))
@@ -207,12 +207,14 @@ Renovate pull request whose newest `pull_request` run of any workflow failed).
 The refresh job needs a reviewed full commit SHA in its `uses` line. Include
 the CI workflow that runs on a default-branch push in the watched list.
 After a successful Renovate pull-request run it checks that exact head.
-After a default-branch run it checks open repairs in the same repository,
+After a successful default-branch run it checks open repairs in the same repository,
 so an earlier green repair can catch up when another PR lands first.
 
 Only same-repository, open, non-draft Renovate PRs with auto-merge enabled
 by Renovate are candidates. A verified Copilot repair must still be the
-last non-merge commit. The action skips `renovate-needs-human`, conflicts,
+last non-merge commit. A co-author trailer also needs a GitHub-signed commit
+during that author's Copilot session. Only signed GitHub updates from the
+base may follow the fix. The action skips `renovate-needs-human`, conflicts,
 and incomplete or failing GitHub Actions checks. At least one job must pass.
 Set the optional `required-check` input to the aggregate job name (for
 example `ci-ok`) to require exactly one explicit success for that gate.

@@ -28,7 +28,9 @@ class RefreshTest(unittest.TestCase):
         }
         self.fix = {
             "sha": "fixed", "parents": [{}], "author": {"login": "maintainer"},
+            "committer": {"login": "web-flow"},
             "commit": {
+                "committer": {"date": "2026-12-19T00:36:27Z"},
                 "message": "test: update pins\n\nCo-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>",
                 "verification": {"verified": True},
             },
@@ -36,6 +38,11 @@ class RefreshTest(unittest.TestCase):
         self.gate = {"name": "ci-ok", "app": {"id": 15368}, "conclusion": "success"}
         self.api = {
             "pulls/699/commits?per_page=100": [self.fix],
+            "issues/699/timeline?per_page=100": [
+                {"event": "copilot_work_started", "actor": {"login": "maintainer"},
+                 "created_at": "2026-12-19T00:28:53Z"},
+                {"event": "copilot_work_finished", "created_at": "2026-12-19T00:43:56Z"},
+            ],
             "commits/fixed/check-runs?filter=latest&per_page=100": {"total_count": 1, "check_runs": [self.gate]},
             "compare/main...fixed?per_page=1": {"behind_by": 2},
             "pulls/699": copy.deepcopy(self.pr),
@@ -49,8 +56,25 @@ class RefreshTest(unittest.TestCase):
     def test_preserves_repair_through_repeated_updates(self):
         self.run_refresh().assert_called_once_with("pulls/699", "fixed")
         self.fix["sha"] = "earlier"
-        self.api["pulls/699/commits?per_page=100"].append({"parents": [{}, {}], "sha": "fixed"})
+        merge = copy.deepcopy(self.fix)
+        merge.update(parents=[{"sha": "earlier"}, {"sha": "base"}], sha="fixed")
+        merge["commit"]["message"] = "Merge branch 'main' into renovate/token"
+        self.api["pulls/699/commits?per_page=100"].append(merge)
+        self.api["compare/main...base?per_page=1"] = {"ahead_by": 0}
         self.run_refresh().assert_called_once_with("pulls/699", "fixed")
+
+        self.api["compare/main...base?per_page=1"]["ahead_by"] = 1
+        self.run_refresh().assert_not_called()
+        merge["commit"]["message"] = "Manual merge"
+        self.run_refresh().assert_not_called()
+
+    def test_corroborate_trailer_and_allow_unknown_mergeability(self):
+        self.api["pulls/699"]["mergeable"] = None
+        self.run_refresh().assert_called_once()
+        self.fix["commit"]["committer"]["date"] = "2026-12-19T01:00:00Z"
+        self.run_refresh().assert_not_called()
+        self.api["issues/699/timeline?per_page=100"] = []
+        self.run_refresh().assert_not_called()
 
     def test_skip_without_renovate_opt_in(self):
         for change in [
@@ -129,6 +153,9 @@ class RefreshTest(unittest.TestCase):
             if path == "pulls?state=open&base=main&per_page=100":
                 self.assertEqual(cmd[3:], ["--paginate", "--slurp"])
                 return json.dumps([[], [self.pr]])
+            if "/timeline?" in path:
+                self.assertEqual(cmd[3:], ["--paginate", "--slurp"])
+                return json.dumps([[], self.api[path]])
             return json.dumps(self.api[path])
 
         env = dict(GITHUB_REPOSITORY="org/repo", UPDATE_TOKEN="pr-write", GH_TOKEN="read-only")
