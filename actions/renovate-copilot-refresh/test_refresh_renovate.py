@@ -63,6 +63,12 @@ class RefreshTest(unittest.TestCase):
         self.api["compare/main...base?per_page=1"] = {"ahead_by": 0}
         self.run_refresh().assert_called_once_with("pulls/699", "fixed")
 
+        merge["commit"]["verification"]["verified"] = False
+        self.run_refresh().assert_not_called()
+        merge["commit"]["verification"]["verified"] = True
+        merge["committer"]["login"] = "maintainer"
+        self.run_refresh().assert_not_called()
+        merge["committer"]["login"] = "web-flow"
         self.api["compare/main...base?per_page=1"]["ahead_by"] = 1
         self.run_refresh().assert_not_called()
         merge["commit"]["message"] = "Manual merge"
@@ -74,6 +80,13 @@ class RefreshTest(unittest.TestCase):
         self.fix["commit"]["committer"]["date"] = "2026-12-19T01:00:00Z"
         self.run_refresh().assert_not_called()
         self.api["issues/699/timeline?per_page=100"] = []
+        self.run_refresh().assert_not_called()
+
+    def test_wrong_actor_or_non_github_signature(self):
+        self.fix["author"]["login"] = "another-user"
+        self.run_refresh().assert_not_called()
+        self.fix["author"]["login"] = "Copilot"
+        self.fix["committer"]["login"] = "another-user"
         self.run_refresh().assert_not_called()
 
     def test_skip_without_renovate_opt_in(self):

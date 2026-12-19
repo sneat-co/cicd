@@ -213,8 +213,9 @@ so an earlier green repair can catch up when another PR lands first.
 Only same-repository, open, non-draft Renovate PRs with auto-merge enabled
 by Renovate are candidates. A verified Copilot repair must still be the
 last non-merge commit. A co-author trailer also needs a GitHub-signed commit
-during that author's Copilot session. Only signed GitHub updates from the
-base may follow the fix. The action skips `renovate-needs-human`, conflicts,
+during that author's Copilot session. Subsequent merges must be GitHub-signed updates
+from the base, including any resolutions made in GitHub’s conflict editor.
+The resulting head must pass CI in either case. The action skips `renovate-needs-human`, conflicts,
 and incomplete or failing GitHub Actions checks. At least one job must pass.
 Set the optional `required-check` input to the aggregate job name (for
 example `ci-ok`) to require exactly one explicit success for that gate.

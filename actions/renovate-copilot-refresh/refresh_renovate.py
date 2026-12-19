@@ -50,7 +50,7 @@ def repaired(commits, pr, get):
         if len(item["parents"]) != 1:
             return False
         if author == "Copilot":
-            return True
+            return github
         if not github or not author or COPILOT_TRAILER not in commit["message"].splitlines():
             return False
         # The trailer alone is arbitrary text. Corroborate it with GitHub's
