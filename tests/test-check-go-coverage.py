@@ -56,10 +56,12 @@ func TestValue(t *testing.T) { if Value() != 9 { t.Fatal("wrong value") } }
         path.write_text(body)
         cls.git("add", name)
 
-    def check(self, expected, profile="real.cov", module=".", tags="", subtree=None, **env):
+    def check(self, expected, profile="real.cov", module=".", tags="", subtree=None, minimum=None, **env):
         cmd = [sys.executable, CHECK, module, profile, tags]
-        if subtree is not None:
-            cmd.append(subtree)
+        if subtree is not None or minimum is not None:
+            cmd.append(subtree or "")
+        if minimum is not None:
+            cmd.append(minimum)
         result = subprocess.run(cmd, cwd=self.root, env=dict(self.env, **env),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(result.returncode == 0, expected, result.stdout)
@@ -81,20 +83,21 @@ func TestValue(t *testing.T) { if Value() != 9 { t.Fatal("wrong value") } }
         self.assertRegex(workflow, r"zero-uncovered-lines:\n(?: +[^\n]+\n)*? +type: boolean\n +default: false")
         test, gate = workflow.split("      - name: Test\n")[1].split("      - name:", 1)
         self.assertIn("ZERO_UNCOVERED_LINES: ${{ inputs.zero-uncovered-lines }}", test)
-        self.assertIn("if: ${{ inputs.zero-uncovered-lines }}", gate)
+        self.assertIn("if: ${{ inputs.zero-uncovered-lines || inputs.minimum-coverage }}", gate)
         self.assertRegex(gate, r"uses: sneat-co/cicd/actions/check-go-coverage@[a-f0-9]{40}\n")
         self.assertIn("module: ${{ inputs.working-directory }}", gate)
         self.assertIn("profile: ${{ runner.temp }}/go-coverage.out", gate)
         self.assertIn("-coverpkg=./...", test)
         script = textwrap.dedent(test.split("run: |\n")[1])
-        for enabled in ("false", "true"):
-            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as work:
-                env = dict(self.env, RUNNER_TEMP=work, ZERO_UNCOVERED_LINES=enabled)
+        self.assertIn("minimum: ${{ inputs.zero-uncovered-lines && '1/1' || inputs.minimum-coverage }}", gate)
+        for enabled, minimum in (("false", ""), ("true", ""), ("false", "2/3")):
+            with self.subTest(enabled=enabled, minimum=minimum), tempfile.TemporaryDirectory() as work:
+                env = dict(self.env, RUNNER_TEMP=work, ZERO_UNCOVERED_LINES=enabled, MINIMUM=minimum)
                 result = subprocess.run(["bash", "-ec", script], cwd=self.root, env=env,
                                         stdout=subprocess.PIPE, text=True, check=True)
                 self.assertRegex(result.stdout, r"(?m)^ok\s+fixture/part/deep\s")
                 profile = Path(work) / "go-coverage.out"
-                if enabled == "true":
+                if enabled == "true" or minimum:
                     self.check(True, profile)
                 else:
                     self.assertFalse(profile.exists())
@@ -116,6 +119,23 @@ func TestValue(t *testing.T) { if Value() != 9 { t.Fatal("wrong value") } }
         for mode in ("set", "atomic", "count"):
             self.check(True, self.profile(*rows, block, mode=mode))
         self.check(False, self.profile(*self.rows, block.split()[0] + " 2 1"))
+
+    def test_statement_floor(self):
+        block = next(r for r in self.rows if r.endswith(" 1 1"))
+        total = sum(int(r.split()[1]) for r in self.rows)
+        rows = [block[:-1] + "0" if r == block else r for r in self.rows]
+        profile = self.profile(*rows, *rows)
+        floor = f"{total - 1}/{total}"
+        self.assertIn("meets", self.check(True, profile, minimum=floor))
+        # An increase too small to affect the displayed percentage still fails.
+        higher = f"{(total - 1) * 10000 + 1}/{total * 10000}"
+        self.assertIn("below", self.check(False, profile, minimum=higher))
+        self.check(False, profile, minimum="1/1")
+        self.check(True, self.profile(*rows, block), minimum="1/1")
+        self.check(False, self.profile(*(r for r in rows if "other.go:" not in r)), minimum=floor)
+        for invalid in ("", "0/1", "1/0", "2/1", "-1/4", "99%"):
+            with self.subTest(invalid=invalid):
+                self.check(False, minimum=invalid)
 
     def test_invalid_profiles(self):
         self.check(False, "missing.cov")

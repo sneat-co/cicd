@@ -1,5 +1,5 @@
 name: Check Go coverage
-description: Require zero uncovered executable Go ranges in one tested module.
+description: Enforce an exact statement coverage floor in one tested module.
 inputs:
   module:
     description: Module directory relative to the checkout
@@ -13,6 +13,9 @@ inputs:
   subtree:
     description: Optional literal module subdirectory including all descendant packages
     default: ''
+  minimum:
+    description: Minimum covered/total statement ratio, defaulting to full coverage
+    default: '1/1'
 runs:
   using: composite
   steps:
@@ -23,4 +26,5 @@ runs:
         COVER_PROFILE: ${{ inputs.profile }}
         BUILD_TAGS: ${{ inputs.tags }}
         SUBTREE: ${{ inputs.subtree }}
-      run: python3 "$GITHUB_ACTION_PATH/check.py" "$MODULE_DIR" "$COVER_PROFILE" "$BUILD_TAGS" "$SUBTREE"
+        MINIMUM: ${{ inputs.minimum }}
+      run: python3 "$GITHUB_ACTION_PATH/check.py" "$MODULE_DIR" "$COVER_PROFILE" "$BUILD_TAGS" "$SUBTREE" "$MINIMUM"

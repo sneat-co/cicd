@@ -71,7 +71,7 @@ def executable_ranges(files):
                 yield f"{name}:{start}.{columns & 0xffff},{end}.{columns >> 16}", int(count)
 
 
-def check(profile, files):
+def check(profile, files, minimum):
     spans = {}
     with Path(profile).open() as stream:
         if stream.readline().rstrip("\n") not in ("mode: atomic", "mode: count", "mode: set"):
@@ -98,16 +98,28 @@ def check(profile, files):
         sys.exit("Go coverage does not match executable source ranges:\n" +
                  "\n".join(f"{span} {n}" for span, n in sorted(mismatch)))
     missed = [span for span, (n, hit) in spans.items() if n and not hit]
+    total = sum(n for n, _ in spans.values())
+    covered = sum(n for n, hit in spans.values() if hit)
+    if not re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", minimum):
+        sys.exit("Expected a positive covered/total statement ratio")
+    numerator, denominator = map(int, minimum.split("/"))
+    if numerator > denominator:
+        sys.exit("Coverage floor exceeds 100%")
+    if numerator < denominator:
+        if not total or covered * denominator < total * numerator:
+            sys.exit(f"Go coverage {covered}/{total} below {minimum}\n" + "\n".join(sorted(missed)))
+        print(f"Go coverage {covered}/{total} meets {minimum}")
+        return
     if missed:
         sys.exit("Uncovered Go source ranges:\n" + "\n".join(sorted(missed)))
-    print(sum(n for n, _ in spans.values()), "statements, zero uncovered Go lines")
+    print(total, "statements, zero uncovered Go lines")
 
 
-def main(module, profile, tags, subtree=""):
+def main(module, profile, tags, subtree="", minimum="1/1"):
     os.chdir(module)
     # Go uses a logical PWD when it points at the current working directory.
     os.environ.update(PWD=os.getcwd(), GOWORK="off", GOPROXY="off", GONOPROXY="none")
-    check(profile, inventory(tags, subtree))
+    check(profile, inventory(tags, subtree), minimum)
 
 
 if __name__ == "__main__":

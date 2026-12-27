@@ -359,3 +359,78 @@ func TestPrivateReviewArtifactDigestIsAReferenceNotApproval(t *testing.T) {
 		t.Fatal("artifact digest must not replace GitHub source-test reference")
 	}
 }
+
+func TestManifestRepositoryAndSiteScope(t *testing.T) {
+	root := fixture(t)
+	s := approved(t, root, "main.go", "cloud.google.com/go/firestore", "test-only")
+	for _, tc := range []struct {
+		m    manifest
+		want string
+	}{
+		{manifest{Version: 1, Repositories: map[string]repository{"example/../repo": {Sites: []site{}}}}, "invalid repository"},
+		{policy(s), "test-only must name a test file"},
+	} {
+		b, err := json.Marshal(tc.m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = loadManifest(b); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("want %q, got %v", tc.want, err)
+		}
+	}
+}
+
+func TestCommandRejectsInvalidInputs(t *testing.T) {
+	root := fixture(t)
+	b, err := json.Marshal(policy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "policy/sites.json", string(b))
+	write(t, root, "broken.go", "package")
+	missing := filepath.Join(root, "absent")
+	for _, dir := range []string{missing, t.TempDir()} {
+		if _, err := check(dir, repo, policy()); err == nil {
+			t.Errorf("accepted %q", dir)
+		}
+	}
+	for _, tc := range []struct{ dir, path, want string }{
+		{missing, "policy/sites.json", "absent"},
+		{root, "policy", "regular file"},
+		{root, "policy/sites.json", "parse broken.go"},
+	} {
+		var buf bytes.Buffer
+		args := []string{"--root", tc.dir, "--repository", repo, "--manifest", tc.path}
+		if code := run(args, &buf, &buf); code != 2 || !strings.Contains(buf.String(), tc.want) {
+			t.Errorf("want %q, got %d: %s", tc.want, code, buf.String())
+		}
+	}
+	var buf bytes.Buffer
+	if code := run([]string{"--unknown"}, &buf, &buf); code != 2 || !strings.Contains(buf.String(), "flag provided but not defined") {
+		t.Fatalf("invalid flag: %d %s", code, buf.String())
+	}
+}
+
+func TestSourceReplacedAfterStaging(t *testing.T) {
+	root := fixture(t)
+	path := filepath.Join(root, "main.go")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(root, repo, policy()); err == nil || !strings.Contains(err.Error(), "nonregular source") {
+		t.Fatalf("directory: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "target.txt", "package main")
+	if err := os.Symlink("target.txt", path); err != nil {
+		t.Skip(err)
+	}
+	if _, err := check(root, repo, policy()); err == nil || !strings.Contains(err.Error(), "source symlink") {
+		t.Fatalf("link: %v", err)
+	}
+}
