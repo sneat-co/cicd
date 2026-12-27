@@ -122,12 +122,14 @@ jobs:
         id: policy
         env:
           POLICY: ${{ inputs.policy }}
-          POLICY_REF: ${{ inputs.policy-ref }}
         run: |
           if [ -n "$POLICY" ]; then
             echo "reference=$POLICY" >> "$GITHUB_OUTPUT"
           else
-            echo "reference=https://raw.githubusercontent.com/sneat-co/cicd/${POLICY_REF}/policy/sneat-backend.yaml" >> "$GITHUB_OUTPUT"
+            file="$GITHUB_WORKSPACE/.cicd/policy/sneat-backend.yaml"
+            test -s "$file" || { echo "::error::Missing checked-out dependency policy"; exit 1; }
+            sha256sum "$file"
+            echo "reference=$file" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check focused storage-driver boundary
