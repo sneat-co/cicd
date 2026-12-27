@@ -83,20 +83,21 @@ func TestValue(t *testing.T) { if Value() != 9 { t.Fatal("wrong value") } }
         self.assertRegex(workflow, r"zero-uncovered-lines:\n(?: +[^\n]+\n)*? +type: boolean\n +default: false")
         test, gate = workflow.split("      - name: Test\n")[1].split("      - name:", 1)
         self.assertIn("ZERO_UNCOVERED_LINES: ${{ inputs.zero-uncovered-lines }}", test)
-        self.assertIn("if: ${{ inputs.zero-uncovered-lines }}", gate)
+        self.assertIn("if: ${{ inputs.zero-uncovered-lines || inputs.minimum-coverage }}", gate)
         self.assertRegex(gate, r"uses: sneat-co/cicd/actions/check-go-coverage@[a-f0-9]{40}\n")
         self.assertIn("module: ${{ inputs.working-directory }}", gate)
         self.assertIn("profile: ${{ runner.temp }}/go-coverage.out", gate)
         self.assertIn("-coverpkg=./...", test)
         script = textwrap.dedent(test.split("run: |\n")[1])
-        for enabled in ("false", "true"):
-            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as work:
-                env = dict(self.env, RUNNER_TEMP=work, ZERO_UNCOVERED_LINES=enabled)
+        self.assertIn("minimum: ${{ inputs.zero-uncovered-lines && '1/1' || inputs.minimum-coverage }}", gate)
+        for enabled, minimum in (("false", ""), ("true", ""), ("false", "2/3")):
+            with self.subTest(enabled=enabled, minimum=minimum), tempfile.TemporaryDirectory() as work:
+                env = dict(self.env, RUNNER_TEMP=work, ZERO_UNCOVERED_LINES=enabled, MINIMUM=minimum)
                 result = subprocess.run(["bash", "-ec", script], cwd=self.root, env=env,
                                         stdout=subprocess.PIPE, text=True, check=True)
                 self.assertRegex(result.stdout, r"(?m)^ok\s+fixture/part/deep\s")
                 profile = Path(work) / "go-coverage.out"
-                if enabled == "true":
+                if enabled == "true" or minimum:
                     self.check(True, profile)
                 else:
                     self.assertFalse(profile.exists())

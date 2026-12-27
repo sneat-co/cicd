@@ -86,7 +86,7 @@ test binaries, verifies completeness, and compares fractions without rounding.
 Raise the checked-in ratio with each improvement. Omitting it requires 100%.
 Use the profile from the existing test step to avoid running the suite twice.
 
-For a single public module, set `zero-uncovered-lines: true` in the
+For a single public module, set `minimum-coverage: "123/127"` or set `zero-uncovered-lines: true` in the
 reusable `go-ci.yml` workflow. Its test step generates one fresh profile
 with workspaces disabled and instruments all packages in the module.
 A test in one package can cover code in another. The pinned action checks

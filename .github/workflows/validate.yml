@@ -51,6 +51,7 @@ jobs:
     uses: ./.github/workflows/go-ci.yml
     with:
       working-directory: .
+      minimum-coverage: "844/859"
 
   cross-package-coverage:
     name: Verify coverage from another package

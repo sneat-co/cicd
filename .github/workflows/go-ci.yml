@@ -33,6 +33,10 @@ on:
         description: Require hits for every executable Go range in the module
         type: boolean
         default: false
+      minimum-coverage:
+        description: Optional covered/total statement ratio. Strict mode always takes precedence.
+        type: string
+        default: ''
       timeout-minutes:
         type: number
         required: false
@@ -50,7 +54,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          persist-credentials: ${{ !inputs.zero-uncovered-lines }}
+          persist-credentials: ${{ !inputs.zero-uncovered-lines && !inputs.minimum-coverage }}
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -112,20 +116,22 @@ jobs:
 
       - name: Test
         env:
+          MINIMUM: ${{ inputs.minimum-coverage }}
           ZERO_UNCOVERED_LINES: ${{ inputs.zero-uncovered-lines }}
         run: |
-          if [ "$ZERO_UNCOVERED_LINES" = true ]; then
+          if [ "$ZERO_UNCOVERED_LINES" = true ] || [ -n "$MINIMUM" ]; then
             GOWORK=off go test -count=1 -coverpkg=./... -coverprofile="$RUNNER_TEMP/go-coverage.out" ./...
           else
             go test ./...
           fi
 
-      - name: Require zero uncovered Go lines
-        if: ${{ inputs.zero-uncovered-lines }}
-        uses: sneat-co/cicd/actions/check-go-coverage@2732f8ca13735962baa94107610248f2617fce04
+      - name: Check Go statement coverage
+        if: ${{ inputs.zero-uncovered-lines || inputs.minimum-coverage }}
+        uses: sneat-co/cicd/actions/check-go-coverage@bc0a0e07e6506cce293f0709bd7d2d9cb49f0155
         with:
           module: ${{ inputs.working-directory }}
           profile: ${{ runner.temp }}/go-coverage.out
+          minimum: ${{ inputs.zero-uncovered-lines && '1/1' || inputs.minimum-coverage }}
 
       - name: Build
         run: go build ./...
