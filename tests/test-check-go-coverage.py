@@ -56,10 +56,12 @@ func TestValue(t *testing.T) { if Value() != 9 { t.Fatal("wrong value") } }
         path.write_text(body)
         cls.git("add", name)
 
-    def check(self, expected, profile="real.cov", module=".", tags="", subtree=None, **env):
+    def check(self, expected, profile="real.cov", module=".", tags="", subtree=None, minimum=None, **env):
         cmd = [sys.executable, CHECK, module, profile, tags]
-        if subtree is not None:
-            cmd.append(subtree)
+        if subtree is not None or minimum is not None:
+            cmd.append(subtree or "")
+        if minimum is not None:
+            cmd.append(minimum)
         result = subprocess.run(cmd, cwd=self.root, env=dict(self.env, **env),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(result.returncode == 0, expected, result.stdout)
@@ -116,6 +118,23 @@ func TestValue(t *testing.T) { if Value() != 9 { t.Fatal("wrong value") } }
         for mode in ("set", "atomic", "count"):
             self.check(True, self.profile(*rows, block, mode=mode))
         self.check(False, self.profile(*self.rows, block.split()[0] + " 2 1"))
+
+    def test_statement_floor(self):
+        block = next(r for r in self.rows if r.endswith(" 1 1"))
+        total = sum(int(r.split()[1]) for r in self.rows)
+        rows = [block[:-1] + "0" if r == block else r for r in self.rows]
+        profile = self.profile(*rows, *rows)
+        floor = f"{total - 1}/{total}"
+        self.assertIn("meets", self.check(True, profile, minimum=floor))
+        # An increase too small to affect the displayed percentage still fails.
+        higher = f"{(total - 1) * 10000 + 1}/{total * 10000}"
+        self.assertIn("below", self.check(False, profile, minimum=higher))
+        self.check(False, profile, minimum="1/1")
+        self.check(True, self.profile(*rows, block), minimum="1/1")
+        self.check(False, self.profile(*(r for r in rows if "other.go:" not in r)), minimum=floor)
+        for invalid in ("", "0/1", "1/0", "2/1", "-1/4", "99%"):
+            with self.subTest(invalid=invalid):
+                self.check(False, minimum=invalid)
 
     def test_invalid_profiles(self):
         self.check(False, "missing.cov")
