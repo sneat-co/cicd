@@ -58,12 +58,12 @@ a few lines long and upgrades happen once.
 | Workflow | Purpose | Key inputs |
 |----------|---------|-----------|
 | `go-ci.yml` | Lint (`gofmt` + `go vet`), `go test`, `go build` a Go module | `working-directory` (default `backend`), `gofmt` = `error` (default, fail on unformatted) / `warn` (annotate only) / `off`, `zero-uncovered-lines` (default `false`) |
-| `nx-ci.yml` | `pnpm install` + `nx run-many -t <targets>` | `working-directory` (default `frontend`), `targets` (default `lint test build`), `node-version`, `pnpm-version`, `peer-range-strict` (default `false`; gates bare `^0.0.x` peer ranges on `@sneat/*` packages when `true`) |
+| `nx-ci.yml` | `pnpm install` + `nx run-many -t <targets>` | `working-directory` (default `frontend`), `targets` (default `lint test build`), `node-version`, `pnpm-version`, `peer-range-strict` (default `false`; gates bare `^0.0.x` peer ranges on `@sneat/*` packages when `true`), `runs-on` (see [Your own machines](#your-own-machines-runs-on)) |
 | `playwright-e2e.yml` | Playwright e2e for an Nx app (with browser cache) | `working-directory`, `e2e-project-directory` (required), `project` (default `chromium`) |
 | `cf-deploy.yml` | Build a project (Astro landing, Nx app, or landing + assembled root-mounted app) and deploy to Cloudflare (Workers static assets) via wrangler | `working-directory` (default `frontend`), `build-command` (e.g. `pnpm build`; falls back to `pnpm exec nx build <build-target>` when empty), `build-target` (Nx fallback), `extra-install-directory` (second workspace to `pnpm install`, e.g. `.` or `frontend` for assembled apps), `cloudflare-account-id` (pass `${{ vars.CLOUDFLARE_ACCOUNT_ID }}`), `wrangler-config` (default `wrangler.jsonc`), `smoke-command` (optional post-deploy smoke), `setup-tinygo` (default `false`, installs TinyGo before the build for callers compiling Go to wasm), `tinygo-version` (default `0.41.1`); secret `CLOUDFLARE_API_TOKEN` |
 | `cloudrun-deploy.yml` | Sync a service's owned secrets from GitHub to Secret Manager, build and push its image, deploy it to Cloud Run, create or update its Scheduler job and Firestore TTLs, then check `/health-check` and the validation endpoint. See [Cloud Run deploy](#cloud-run-deploy-cloudrun-deployyml) | `service`, `wif_provider`, `deployer_sa` (required); `region` (default `europe-west3`), `project` (default `sneat-eur3-1`), `secret_prefix`, `owned_secrets`, `shared_secrets`, `required_secrets`, `env_vars`, `env_from_secrets`, `scheduler_job` (+ `scheduler_create_paused`, `scheduler_path`, `scheduler_cron`), `firestore_ttls`, `min_instances`/`max_instances`, `validate_path`, `runtime_sa`, `dry_run`; call with `secrets: inherit` |
 | `deps-policy.yml` | Gate a Go module against the fleet's dependency and layering policy (`policy/sneat-backend.yaml`). Lexical scan of import blocks and `go.mod` — **no credentials, no module downloads**, so it still reports when the build cannot start | `working-directory` (default `backend`), `policy` (override the document), `policy-ref` (ref of this repo the default policy is read from, default `main`), `wb-version` (default `v0.37.0`, the release that introduced the command; pinned rather than `latest`), `strict` (default `false`; only ever tightens) |
-| `go-storage-driver-boundary.yml` | Focused adoption gate that uses the same WB dependency classification but fails only centrally enforcing `storage-driver` imports. It requires a declared repository type and fails closed on unusable policy/configuration, malformed reports, or unparseable Go files. Other policy findings remain visible and outside this focused check; use `deps-policy.yml` for the complete verdict | `working-directory` (default `backend`), `policy`, `policy-ref` (default `main`), `wb-version` (default WB CLI v0.37.0) |
+| `go-storage-driver-boundary.yml` | Focused adoption gate that uses the same WB dependency classification but fails only centrally enforcing `storage-driver` imports. It requires a declared repository type and fails closed on unusable policy/configuration, malformed reports, or unparseable Go files. Other policy findings remain visible and outside this focused check; use `deps-policy.yml` for the complete verdict | `working-directory` (default `backend`), `policy`, `policy-ref` (default `main`), `wb-version` (default WB CLI v0.37.0), `runs-on` (see [Your own machines](#your-own-machines-runs-on)) |
 | `go-module-tags.yml` | Create and push idempotent, validated annotated Git tags (`<module-dir>/v<version>`) for one or more Go modules in subdirectories of the calling repository. The caller passes explicit `{dir, version}` pairs (e.g. from its own consumed Nx release version plans) — this workflow never guesses versions or scans for changes. Fails loudly on a `go.mod` module-path mismatch and refuses to move an existing tag onto a different commit; requires `permissions: contents: write` in the caller | `modules` (required JSON array of `{"dir", "version"}` pairs), `ref` (optional commit SHA, default `github.sha`) |
 
 ### Composite action (`actions/`)
@@ -432,6 +432,21 @@ jobs:
       working-directory: frontend
       e2e-project-directory: frontend/apps/<app>-e2e
 ```
+
+## Your own machines (`runs-on`)
+
+`nx-ci.yml`, `firestore-collections.yml` and `go-storage-driver-boundary.yml`
+run on GitHub's `ubuntu-latest`. A private repository can run them on its own
+machines instead:
+
+```yaml
+    with:
+      runs-on: ${{ vars.CI_RUNS_ON }}
+```
+
+`CI_RUNS_ON` holds JSON, for example `["self-hosted","cup1ai"]`. Without the
+input, with an empty variable, or in a public repository, the jobs stay on
+`ubuntu-latest`, so code from a public pull request never reaches your machines.
 
 ## Versioning
 

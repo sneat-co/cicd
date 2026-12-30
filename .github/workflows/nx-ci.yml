@@ -59,6 +59,14 @@ on:
         type: string
         required: false
         default: "11.20.0"
+      runs-on:
+        description: >-
+          Machines to run on, as the JSON that `runs-on` takes, for example
+          `["self-hosted","cup1ai"]`. Pass the CI_RUNS_ON variable. Empty,
+          or a public calling repository, means GitHub's ubuntu-latest.
+        type: string
+        required: false
+        default: ""
       timeout-minutes:
         type: number
         required: false
@@ -136,7 +144,7 @@ on:
 jobs:
   nx:
     name: lint · test · build
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && inputs.runs-on) || '"ubuntu-latest"') }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Checkout repository
