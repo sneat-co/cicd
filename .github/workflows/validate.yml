@@ -37,6 +37,9 @@ jobs:
       - name: Run setup-pnpm-node version resolution tests
         run: tests/test-setup-pnpm-node.sh
 
+      - name: Test the runs-on input of the reusable workflows
+        run: python3 tests/test-workflow-runs-on.py
+
       - name: Run cloudrun-deploy workflow tests
         run: tests/test-cloudrun-deploy.sh
 

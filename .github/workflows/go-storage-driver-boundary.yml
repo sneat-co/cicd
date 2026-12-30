@@ -48,6 +48,14 @@ on:
         type: string
         required: false
         default: v0.37.0
+      runs-on:
+        description: >-
+          Machines to run on, as the JSON that `runs-on` takes, for example
+          `["self-hosted","cup1ai"]`. Pass the CI_RUNS_ON variable. Empty,
+          or a public calling repository, means GitHub's ubuntu-latest.
+        type: string
+        required: false
+        default: ""
       timeout-minutes:
         type: number
         required: false
@@ -59,7 +67,7 @@ permissions:
 jobs:
   options:
     name: validate storage boundary options
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && inputs.runs-on) || '"ubuntu-latest"') }}
     steps:
       - name: Reject incomplete or contradictory opt-in
         env:
@@ -82,7 +90,7 @@ jobs:
     needs: options
     if: ${{ !inputs.native-sites-only }}
     name: storage driver boundary (focused)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && inputs.runs-on) || '"ubuntu-latest"') }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Checkout repository
@@ -143,7 +151,7 @@ jobs:
     name: native Firestore import-site consistency
     needs: options
     if: ${{ inputs.native-sites }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && inputs.runs-on) || '"ubuntu-latest"') }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Checkout target source
