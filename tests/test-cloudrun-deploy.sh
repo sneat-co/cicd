@@ -81,6 +81,7 @@ case "$1 $2 $3" in
   "run services describe")
     case "$*" in
       *latestReadyRevisionName*) echo "rev-00001" ;;
+      *--format=json*) cat "$d/service.json" ;;
       *) [ -f "$d/service_url" ] || exit 1; cat "$d/service_url" ;;
     esac ;;
   "run deploy "*)
@@ -109,6 +110,14 @@ case "$1 $2 $3" in
 esac
 exit 0
 FAKE
+cat > "$fakebin/docker" <<'FAKE'
+#!/usr/bin/env bash
+test "$1" = push
+case "$2" in
+  *:latest) exit 0 ;;
+  *) printf '%s\n' "${FAKE_PUSH_RESULT:-}" ;;
+esac
+FAKE
 cat > "$fakebin/curl" <<'FAKE'
 #!/usr/bin/env bash
 out=""
@@ -121,7 +130,7 @@ done
 printf '%s' "${FAKE_CURL_CODE:-200}"
 FAKE
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fakebin/sleep"
-chmod +x "$fakebin/gcloud" "$fakebin/curl" "$fakebin/sleep"
+chmod +x "$fakebin/gcloud" "$fakebin/docker" "$fakebin/curl" "$fakebin/sleep"
 
 reset() {
   rm -rf "$fake" "$rt" "$work/gh_output" "$work/summary"
@@ -145,7 +154,7 @@ run_step() {
     RUNNER_TEMP="$rt" GITHUB_OUTPUT="$work/gh_output" GITHUB_STEP_SUMMARY="$work/summary" \
     GITHUB_REPOSITORY=sneat-co/fixture GITHUB_ENV="$work/gh_env" \
     GCLOUD_PROJECT_ID=test-proj GCLOUD_REGION=europe-west3 SERVICE_NAME=svc DEPLOY_SHA="$SHA" \
-    DRY_RUN=false REVISION_SUFFIX= PREBUILT_IMAGE= SECRET_PREFIX= OWNED_SECRETS= SHARED_SECRETS= REQUIRED_SECRETS= \
+    DRY_RUN=false REVISION_SUFFIX= PREBUILT_IMAGE= SNEAT_STAGED_PROMOTION=false SECRET_PREFIX= OWNED_SECRETS= SHARED_SECRETS= REQUIRED_SECRETS= \
     ENV_FROM_SECRETS= SECRET_BINDINGS= ENV_VARS_INPUT= RUNTIME_SA= SCHEDULER_JOB= \
     SCHEDULER_OIDC_SERVICE_ACCOUNT= SCHEDULER_OIDC_AUDIENCE= \
     "$@" bash -e "$script" 2>&1)"
@@ -206,7 +215,21 @@ assert names.index("Configure gcloud (preinstalled on runner)") < reuse
 for mutation in ("Sync tokens from GitHub secrets to Secret Manager", "Push Docker image", "Deploy to Cloud Run"):
     assert guard < names.index(mutation), mutation
     assert reuse < names.index(mutation), mutation
+stage = names.index("Deploy to Cloud Run")
+promote = names.index("Check and promote staged Sneat revision")
+assert names.index("Verify protected Sneat promotion script") < stage < promote
+for step in ("Ensure Cloud Tasks invoker binding", "Configure Cloud Scheduler job",
+             "Verify Cloud Run service and datastore health", "Validate deployment"):
+    assert promote < names.index(step), step
 '
+[ "$(cond 'Check and promote staged Sneat revision')" = "inputs.sneat_staged_promotion && !inputs.dry_run" ] || fail "hook must be staged, live only"
+[ "$(yq -r '.on.workflow_call.inputs.sneat_staged_promotion.default' "$workflow")" = false ] || fail "staging must default off"
+[ "$(yq -r '.on.workflow_call.inputs.sneat_promotion_guards.default' "$workflow")" = '' ] || fail "guards must default empty"
+[ "$(yq -r '.jobs.deploy.steps[] | select(.name == "Checkout protected Sneat promotion workflow") | .with.ref' "$workflow")" = '${{ github.workflow_sha }}' ] || fail "the hook checkout must use the protected workflow commit, independent of source"
+yq -o=json '.jobs.deploy.steps[] | select(.name == "Check and promote staged Sneat revision") | .env' "$workflow" |
+  jq -e 'keys == ["COMMITTEDME_DAILY_API_KEY_LIVE", "SNEAT_PROMOTION_GUARDS", "SNEAT_PROMOTION_IMAGE",
+                   "SNEAT_PROMOTION_PREDECESSOR", "SNEAT_PROMOTION_REVISION", "SNEAT_PROMOTION_SERVICE_UID",
+                   "SNEAT_PROMOTION_SOURCE_SHA"]' >/dev/null || fail "the hook receives exactly its scoped inputs"
 
 # --- Exact source-build repository credentials (synthetic keys only) -----------
 E="Validate exact source repository configuration"
@@ -320,6 +343,35 @@ valid_env=(SCHEDULER_PATH=/v0/cron/sweep 'SCHEDULER_CRON=*/5 * * * *' SCHEDULER_
   DEPLOYER_SA=d@test-proj.iam.gserviceaccount.com)
 
 reset; run_step "$V" "${valid_env[@]}"; ok "defaults validate"
+staged_image_repo=europe-west1-docker.pkg.dev/sneat-eur3-1/cloud-run/sneat-app
+staged_image="$staged_image_repo@$DIGEST"
+staged_platform=(SNEAT_STAGED_PROMOTION=true GCLOUD_PROJECT_ID=sneat-eur3-1 GCLOUD_REGION=europe-west1
+  SERVICE_NAME=sneat-app REVISION_SUFFIX=gh-42-1 GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=1)
+staged_caller=(GITHUB_REPOSITORY=sneat-co/sneat-go GITHUB_REF=refs/heads/main GITHUB_REF_PROTECTED=true
+  GITHUB_WORKFLOW_REF=sneat-co/sneat-go/.github/workflows/deploy-cloudrun.yml@refs/heads/main
+  GITHUB_WORKFLOW_SHA=abcdef0123456789abcdef0123456789abcdef01 GITHUB_EVENT_NAME=workflow_dispatch)
+reset; run_step "$V" "${valid_env[@]}" "${staged_platform[@]}" "${staged_caller[@]}"
+ok "protected manual source SHA may differ from the checked-out workflow SHA"
+reset; run_step "$V" "${valid_env[@]}" "${staged_platform[@]}" "${staged_caller[@]}" GITHUB_EVENT_NAME=workflow_run \
+  CI_RUN_ID=42 CI_ARTIFACT_NAME=artifact BINARY_NAME=sneat-app
+ok "protected automatic deploy with CI artifact"
+for invalid in GITHUB_REPOSITORY=sneat-co/other GITHUB_REF=refs/heads/topic GITHUB_REF_PROTECTED=false \
+  GITHUB_WORKFLOW_REF=sneat-co/sneat-go/.github/workflows/other.yml@refs/heads/main GITHUB_WORKFLOW_SHA=main \
+  GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_NAME=workflow_run GITHUB_RUN_ATTEMPT=0 \
+  GCLOUD_PROJECT_ID=other-proj GCLOUD_REGION=europe-west3 SERVICE_NAME=other REVISION_SUFFIX= DEPLOY_SHA=main \
+  IMAGE="$staged_image_repo:latest" PREBUILT_IMAGE="$staged_image"; do
+  reset; run_step "$V" "${valid_env[@]}" "${staged_platform[@]}" "${staged_caller[@]}" "$invalid"
+  bad "reject staging with $invalid"
+  [ ! -s "$fake/calls.log" ] || fail "invalid staging called gcloud"
+done
+
+reset; run_step "Push Docker image" "${staged_platform[@]}" IMAGE= FAKE_PUSH_RESULT="$SHA: digest: $DIGEST size: 762"
+ok "retain the manifest digest returned by the source image push"
+has "$(cat "$work/gh_output")" "immutable_image=$staged_image"
+for push_result in "" "latest: digest: $DIGEST size: 762" "$SHA: digest: $DIGEST size: 762"$'\n'"$SHA: digest: $DIGEST size: 762"; do
+  reset; run_step "Push Docker image" "${staged_platform[@]}" IMAGE= FAKE_PUSH_RESULT="$push_result"
+  bad "refuse missing or ambiguous source manifest digest"
+done
 # Validate the actual full revision name in real and dry-run modes. A suffix
 # may start with a digit or hyphen because the service supplies its prefix.
 for dry_run in false true; do
@@ -714,8 +766,56 @@ hasnt "$deploy" "SNEAT_TASKS_BASE_URL"
 hasnt "$deploy" "--service-account"
 hasnt "$deploy" "--revision-suffix"
 has "$(calls)" "run services update svc --region=europe-west3 --update-env-vars=SNEAT_TASKS_BASE_URL=https://svc-abc-ew.a.run.app,CLOUD_TASKS_OIDC_AUDIENCE=https://svc-abc-ew.a.run.app --project=test-proj"
-has "$(calls)" "run services add-iam-policy-binding svc --region=europe-west3 --member=serviceAccount:cloud-tasks-invoker@test-proj.iam.gserviceaccount.com --role=roles/run.invoker --project=test-proj"
 has "$OUT" "Existing service URL: <none: first deploy>"
+I="Ensure Cloud Tasks invoker binding"
+run_step "$I"
+ok "default deploy grants Cloud Tasks invocation"
+has "$(calls)" "run services add-iam-policy-binding svc --region=europe-west3 --member=serviceAccount:cloud-tasks-invoker@test-proj.iam.gserviceaccount.com --role=roles/run.invoker --project=test-proj"
+
+# A staged deploy holds one explicit predecessor and supplies the hook inputs.
+staged_url=https://sneat-app-abc-ew.a.run.app
+staged_env=("${deploy_env[@]}" "${staged_platform[@]}" PUSHED_IMAGE="$staged_image" \
+  ENV_VARS_INPUT=SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=42-1)
+staged_service() {
+  printf '%s\n' "$staged_url" > "$fake/service_url"
+  cat > "$fake/service.json" <<JSON
+{"metadata":{"name":"sneat-app","uid":"service-uid","generation":8},
+ "status":{"url":"$staged_url","observedGeneration":8,"conditions":[{"type":"Ready","status":"True"}],
+           "traffic":[{"revisionName":"sneat-app-old","percent":100,"latestRevision":true}]}}
+JSON
+}
+reset; prep_deploy; staged_service
+run_step "$D" "${staged_env[@]}"
+ok "stage the pushed digest without routing traffic"
+deploy="$(line_with 'run deploy sneat-app')"
+has "$deploy" "--image=$staged_image"
+has "$deploy" "--no-traffic --update-labels=sneat-source-sha=$SHA"
+has "$deploy" "--revision-suffix=gh-42-1"
+hasnt "$deploy" "--tag"
+hasnt "$deploy" "--allow-unauthenticated"
+hasnt "$(calls)" "add-iam-policy-binding"
+hasnt "$(calls)" "update-traffic"
+for field in "source_sha=$SHA" "predecessor=sneat-app-old" "candidate=sneat-app-gh-42-1" \
+  "immutable_image=$staged_image" "service_uid=service-uid"; do
+  has "$(cat "$work/gh_output")" "$field"
+done
+for invalid in PUSHED_IMAGE= PUSHED_IMAGE="$staged_image_repo:$SHA" PUSHED_IMAGE="$PREBUILT" \
+  ENV_VARS_INPUT=SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=42-2; do
+  reset; prep_deploy; staged_service
+  run_step "$D" "${staged_env[@]}" "$invalid"
+  bad "reject staged deployment with $invalid"
+  hasnt "$(calls)" "run deploy"
+done
+for drift in '.status.traffic[0].percent = 80' '.status.traffic[0].tag = "old"' \
+  '.status.traffic[0].revisionName = "sneat-app-gh-42-1"' '.status.observedGeneration = 7' \
+  '.status.conditions[0].status = "False"' '.metadata.uid = null'; do
+  reset; prep_deploy; staged_service
+  jq "$drift" "$fake/service.json" > "$fake/drift.json"
+  mv "$fake/drift.json" "$fake/service.json"
+  run_step "$D" "${staged_env[@]}"
+  bad "fail closed on changed serving state: $drift"
+  hasnt "$(calls)" "run deploy"
+done
 
 # Opt-in deployment must retain the planned name, including if the service
 # disappeared after the earlier guard. Inspect the fake's real argv, not $*.
@@ -830,7 +930,7 @@ reset; prep_deploy
 cat > "$fake/run-policy.json" <<JSON
 {"bindings":[{"role":"roles/run.invoker","members":["allUsers","$invoker"]}]}
 JSON
-run_step "$D" "${deploy_env[@]}" FAKE_FAIL_INVOKER=1
+run_step "$I" FAKE_FAIL_INVOKER=1
 ok "read-only deployer with existing invoker grant"
 has "$(calls)" "run services get-iam-policy svc --region=europe-west3 --project=test-proj --format=json"
 hasnt "$(calls)" "run services add-iam-policy-binding"
@@ -846,18 +946,18 @@ cat > "$fake/run-policy.json" <<JSON
   {"role":"roles/run.invoker","members":["$invoker"],"condition":{"expression":"false"}}
 ]}
 JSON
-run_step "$D" "${deploy_env[@]}"
+run_step "$I"
 ok "no unconditional invoker grant"
 has "$(calls)" "run services add-iam-policy-binding svc"
 
 reset; prep_deploy
-run_step "$D" "${deploy_env[@]}" FAKE_RUN_POLICY_UNREADABLE=1
+run_step "$I" FAKE_RUN_POLICY_UNREADABLE=1
 ok "an unreadable policy retains the best-effort grant"
 has "$(calls)" "run services add-iam-policy-binding svc"
 
 # The invoker grant is a warning with the exact command.
 reset; prep_deploy
-run_step "$D" "${deploy_env[@]}" FAKE_FAIL_INVOKER=1
+run_step "$I" FAKE_FAIL_INVOKER=1
 ok "invoker grant failure is not fatal"
 has "$OUT" "::warning::could not grant roles/run.invoker on svc to cloud-tasks-invoker@test-proj.iam.gserviceaccount.com. Someone with IAM rights must run: gcloud run services add-iam-policy-binding svc --region=europe-west3 --member=serviceAccount:cloud-tasks-invoker@test-proj.iam.gserviceaccount.com --role=roles/run.invoker --project=test-proj"
 
@@ -1014,6 +1114,20 @@ has "$(cat "$work/summary")" 'Reused image deployment:'
 reset; echo "https://svc-abc-ew.a.run.app" > "$fake/service_url"
 run_step "$U" PREBUILT_IMAGE="$PREBUILT" FAKE_RUNTIME_IMAGE=
 bad "missing actual deployed image observation"
+staged_observation=("${staged_platform[@]}" STAGED_REVISION=sneat-app-gh-42-1
+  STAGED_IMAGE="$staged_image" STAGED_SERVICE_UID=service-uid FAKE_RUNTIME_IMAGE="$staged_image")
+reset; staged_service
+run_step "$U" "${staged_observation[@]}"
+bad "only the staged candidate can satisfy post-promotion serving verification"
+has "$OUT" "promoted revision is not the sole serving revision"
+jq '.status.traffic[0].revisionName = "sneat-app-gh-42-1"' "$fake/service.json" > "$fake/promoted.json"
+mv "$fake/promoted.json" "$fake/service.json"
+run_step "$U" "${staged_observation[@]}"
+ok "report the staged candidate now receiving all traffic"
+has "$(cat "$work/gh_output")" "revision=sneat-app-gh-42-1"
+hasnt "$(calls)" "latestReadyRevisionName"
+run_step "$U" "${staged_observation[@]}" FAKE_RUNTIME_IMAGE="$PREBUILT"
+bad "post-promotion requires the exact staged image"
 
 # --- Health and validation -------------------------------------------------------------------------
 
@@ -1163,7 +1277,7 @@ dry() { # dry "<step>" [VAR=value ...]: runs with the shims first on PATH and no
   set +e
   OUT="$(cd "$sandbox" && env -i PATH="$shim_dir:/usr/bin:/bin:/opt/homebrew/bin" HOME="$work" RUNNER_TEMP="$rt" \
     GITHUB_OUTPUT="$work/gh_output" GITHUB_STEP_SUMMARY="$work/summary" \
-    GCLOUD_PROJECT_ID=test-proj GCLOUD_REGION=europe-west3 SERVICE_NAME=svc DEPLOY_SHA="$SHA" DRY_RUN=true REVISION_SUFFIX= PREBUILT_IMAGE= \
+    GCLOUD_PROJECT_ID=test-proj GCLOUD_REGION=europe-west3 SERVICE_NAME=svc DEPLOY_SHA="$SHA" DRY_RUN=true REVISION_SUFFIX= PREBUILT_IMAGE= SNEAT_STAGED_PROMOTION=false \
     SECRET_PREFIX=P__ OWNED_SECRETS="A" SHARED_SECRETS="S" REQUIRED_SECRETS= SECRET_BINDINGS= ENV_VARS_INPUT= ENV_FROM_SECRETS=PLAIN RUNTIME_SA= SCHEDULER_JOB=svc-cron \
     SCHEDULER_OIDC_SERVICE_ACCOUNT= SCHEDULER_OIDC_AUDIENCE= \
     "$@" bash -e "$script" 2>&1)"
@@ -1179,6 +1293,7 @@ dry "Push Docker image" IMAGE=
 dry "Resolve secret bindings" 'SECRET_BINDINGS=MAP=explicit-secret:7'
 dry "Check runtime service account access"
 dry "Deploy to Cloud Run" CRON_SWEEP_SECRET=cron-secret-value ENV_VARS_INPUT=SNEAT_PLATFORM=cloudrun IMAGE= MIN_INSTANCES=0 MAX_INSTANCES=2
+dry "Ensure Cloud Tasks invoker binding"
 dry "Configure Cloud Scheduler job" CRON_SWEEP_SECRET=cron-secret-value SCHEDULER_PATH=/v0/cron/sweep 'SCHEDULER_CRON=*/5 * * * *' SCHEDULER_CREATE_PAUSED=true
 dry "Configure Cloud Scheduler job" CRON_SWEEP_SECRET= SCHEDULER_PATH=/v0/cron/sweep 'SCHEDULER_CRON=*/5 * * * *' SCHEDULER_CREATE_PAUSED=true SCHEDULER_OIDC_SERVICE_ACCOUNT=worker@test-proj.iam.gserviceaccount.com SCHEDULER_OIDC_AUDIENCE=https://svc.example/cron
 dry "Configure Firestore expiry policies" 'FIRESTORE_TTLS=grp:field'
@@ -1187,6 +1302,8 @@ dry "Dry-run plan" SERVICE_URL=https://svc-dry-run.a.run.app VALIDATE_PATH=/cicd
 plan="$(cat "$rt/dry-run-plan.log")"
 has "$plan" "docker build -t europe-west3-docker.pkg.dev/test-proj/cloud-run/svc:$SHA -t europe-west3-docker.pkg.dev/test-proj/cloud-run/svc:latest ."
 has "$plan" "gcloud run deploy svc --image=europe-west3-docker.pkg.dev/test-proj/cloud-run/svc:$SHA"
+has "$plan" "--allow-unauthenticated"
+hasnt "$plan" "--no-traffic"
 hasnt "$plan" "--revision-suffix"
 has "$plan" "--set-secrets=A=P__A:latest --set-secrets=S=S:latest"
 has "$plan" "--set-secrets=MAP=explicit-secret:7"
@@ -1219,5 +1336,24 @@ hasnt "$plan" "$PREBUILT:$SHA"
 hasnt "$plan" "docker build"
 hasnt "$plan" "docker push"
 hasnt "$plan" "run services update"
+
+: > "$rt/dry-run-plan.log"
+: > "$work/gh_output"
+dry "Push Docker image" "${staged_platform[@]}" IMAGE=
+dry "$D" "${staged_env[@]}" PUSHED_IMAGE=
+dry "Dry-run plan" "${staged_platform[@]}" SERVICE_URL=https://svc-dry-run.a.run.app VALIDATE_PATH=/cicd/validate
+plan="$(cat "$work/summary")"
+staged_command="$(grep '^gcloud run deploy sneat-app ' <<< "$plan")"
+has "$staged_command" "--image=$staged_image_repo@sha256:<digest-from-push>"
+has "$staged_command" "--no-traffic --update-labels=sneat-source-sha=$SHA"
+has "$staged_command" "--revision-suffix=gh-42-1"
+hasnt "$staged_command" "--allow-unauthenticated"
+hasnt "$staged_command" "--tag"
+case "$plan" in
+  *'Verify the immutable digest returned by docker push'*"$staged_command"*'Run the protected Sneat admission checks before the conditional traffic switch'*) ;;
+  *) fail "staged dry-run plan must put the digest check before staging and admission before promotion" ;;
+esac
+[ ! -s "$work/gh_output" ] || fail "staged dry run wrote a live promotion receipt"
+hasnt "$plan" "update-traffic"
 
 echo "OK: ${checks} cloudrun-deploy step runs passed"
