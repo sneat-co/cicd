@@ -96,6 +96,16 @@ on:
         type: string
         required: false
         default: ""
+      sneat_staged_promotion:
+        description: Stage a newly built production Sneat revision and run its protected main promotion checks before moving traffic.
+        type: boolean
+        required: false
+        default: false
+      sneat_promotion_guards:
+        description: Serialized guard inputs for the protected Sneat promotion script.
+        type: string
+        required: false
+        default: ""
       go_build_cmd:
         description: >-
           Shell command that builds the service binary from source before the
@@ -316,6 +326,7 @@ jobs:
       SERVICE_NAME: ${{ inputs.service }}
       REVISION_SUFFIX: ${{ inputs.revision_suffix }}
       PREBUILT_IMAGE: ${{ inputs.prebuilt_image }}
+      SNEAT_STAGED_PROMOTION: ${{ inputs.sneat_staged_promotion }}
       # For a workflow_run caller, deploy exactly the commit whose CI succeeded.
       DEPLOY_SHA: ${{ inputs.ref || github.sha }}
       DRY_RUN: ${{ inputs.dry_run }}
@@ -339,6 +350,8 @@ jobs:
       - name: Validate deploy inputs
         env:
           IMAGE: ${{ inputs.image }}
+          # Keep the receipt values scoped to the protected promotion step.
+          SNEAT_PROMOTION_GUARDS_PRESENT: ${{ startsWith(inputs.sneat_promotion_guards, '{') && endsWith(inputs.sneat_promotion_guards, '}') }}
           SCHEDULER_PATH: ${{ inputs.scheduler_path }}
           SCHEDULER_CRON: ${{ inputs.scheduler_cron }}
           SCHEDULER_CREATE_PAUSED: ${{ inputs.scheduler_create_paused }}
@@ -371,6 +384,36 @@ jobs:
           [[ "$GCLOUD_REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || fail "region must look like europe-west3"
           [[ "$SECRET_PREFIX" =~ ^[A-Za-z0-9_-]*$ ]] || fail "secret_prefix may only contain letters, digits, '_' and '-'"
           [[ "$DEPLOY_SHA" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || fail "ref must be a commit SHA or a tag-like name"
+          if [ "$SNEAT_STAGED_PROMOTION" = true ]; then
+            [ "$GITHUB_REPOSITORY" = sneat-co/sneat-go ] &&
+              [ "$GITHUB_REF" = refs/heads/main ] &&
+              [ "$GITHUB_REF_PROTECTED" = true ] &&
+              [ "$GITHUB_WORKFLOW_REF" = sneat-co/sneat-go/.github/workflows/deploy-cloudrun.yml@refs/heads/main ] &&
+              [[ "$GITHUB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+              fail "staged promotion requires the protected main Sneat production deploy workflow"
+            case "$GITHUB_EVENT_NAME" in
+              workflow_run) [ -n "$CI_RUN_ID" ] || fail "staged automatic promotion requires the canonical CI artifact" ;;
+              workflow_dispatch) [ -z "$CI_RUN_ID" ] || fail "staged manual promotion requires a source build" ;;
+              *) fail "staged promotion requires workflow_run or workflow_dispatch" ;;
+            esac
+            [ "$GCLOUD_PROJECT_ID/$GCLOUD_REGION/$SERVICE_NAME" = sneat-eur3-1/europe-west1/sneat-app ] &&
+              [ "${IMAGE:-europe-west1-docker.pkg.dev/sneat-eur3-1/cloud-run/sneat-app}" = europe-west1-docker.pkg.dev/sneat-eur3-1/cloud-run/sneat-app ] ||
+              fail "staged promotion is limited to the production Sneat service and image repository"
+            [ -z "$PREBUILT_IMAGE" ] && [ -n "$REVISION_SUFFIX" ] &&
+              [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+              [[ "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*-[1-9][0-9]*$ ]] ||
+              fail "staged promotion requires a new image from an exact commit and a named revision for this attempt"
+            [ "$SNEAT_PROMOTION_GUARDS_PRESENT" = true ] || fail "staged promotion requires a guard receipt"
+            # Use the same whitespace handling as deployment. More than one
+            # matching line cannot equal the expected single assignment.
+            attempt_assignment="$(awk '/^[[:space:]]*SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=/ {
+              sub(/^[[:space:]]*/, "")
+              sub(/\r$/, "")
+              print
+            }' <<< "$ENV_VARS_INPUT")"
+            [ "$attempt_assignment" = "SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ] ||
+              fail "staged promotion requires exactly one environment assignment for the current deployment attempt"
+          fi
           [ -n "$WIF_PROVIDER" ] || fail "wif_provider is required"
           [ -n "$DEPLOYER_SA" ] || fail "deployer_sa is required"
           if [ -n "$RUNTIME_SA" ]; then
@@ -478,6 +521,12 @@ jobs:
         with:
           ref: ${{ env.DEPLOY_SHA }}
           persist-credentials: false
+
+      - name: Verify staged deployment source checkout
+        if: inputs.sneat_staged_promotion
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
 
       - name: Verify canonical CI artifact source
         if: inputs.ci_run_id != ''
@@ -870,6 +919,11 @@ jobs:
       # roles).
       #
       # Only OWNED secrets are synced. A shared secret is never written here.
+      # When sneat_staged_promotion is true, this step never writes to Secret
+      # Manager: it compares each non-empty owned secret with :latest and
+      # refuses any pending rotation, missing secret, or unreadable version
+      # before the candidate revision is deployed, because serving instances
+      # that start during staging can read :latest.
       #
       # Bot-token naming invariant: the GitHub Actions secret, the Secret
       # Manager secret (before any prefix) and the Cloud Run environment variable
@@ -901,15 +955,19 @@ jobs:
           # deploy that introduces a new secret fails with "Permission denied on
           # secret ... for Revision service account". Self-contained: does not
           # rely on a project-level grant existing.
-          if [ -n "${RUNTIME_SA}" ]; then
-            runtime_sa="${RUNTIME_SA}"
-          else
-            project_number="$(gcloud projects describe "$project" --format='value(projectNumber)')"
-            runtime_sa="${project_number}-compute@developer.gserviceaccount.com"
+          runtime_sa=""
+          if [ "${SNEAT_STAGED_PROMOTION:-false}" != "true" ]; then
+            if [ -n "${RUNTIME_SA}" ]; then
+              runtime_sa="${RUNTIME_SA}"
+            else
+              project_number="$(gcloud projects describe "$project" --format='value(projectNumber)')"
+              runtime_sa="${project_number}-compute@developer.gserviceaccount.com"
+            fi
           fi
           digest() {
             if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1
           }
+          staged_pending=()
           sync_secret() {
             local name="$1"
             local sm="${SECRET_PREFIX}${name}"
@@ -920,6 +978,36 @@ jobs:
             value="${value%x}"
             if [ -z "$value" ]; then
               echo "· ${label}: no GitHub secret set — leaving Secret Manager untouched"
+              return 0
+            fi
+            if [ "${SNEAT_STAGED_PROMOTION:-false}" = "true" ]; then
+              if [ "${DRY_RUN}" = "true" ]; then
+                echo "· ${label}: [dry-run] staged promotion — pending rotations would be refused without writing to Secret Manager"
+                return 0
+              fi
+              if ! gcloud secrets describe "$sm" --project="$project" >/dev/null 2>&1; then
+                echo "· ${label}: missing in Secret Manager"
+                staged_pending+=("${label}")
+                return 0
+              fi
+              local current_file="${values_dir}/.current"
+              rm -f "$current_file"
+              if ! gcloud secrets versions access latest --secret="$sm" --project="$project" >"$current_file" 2>/dev/null; then
+                rm -f "$current_file"
+                echo "· ${label}: cannot read latest Secret Manager version"
+                staged_pending+=("${label}")
+                return 0
+              fi
+              local current_digest value_digest
+              current_digest="$(digest < "$current_file")"
+              rm -f "$current_file"
+              value_digest="$(digest < "$values_dir/$name")"
+              if [[ "$current_digest" =~ ^[0-9a-f]{64}$ ]] && [ "$current_digest" = "$value_digest" ]; then
+                echo "· ${label}: unchanged"
+              else
+                echo "· ${label}: differs from latest Secret Manager version"
+                staged_pending+=("${label}")
+              fi
               return 0
             fi
             if [ "${DRY_RUN}" = "true" ]; then
@@ -961,6 +1049,18 @@ jobs:
           for name in $(printf '%s' "${OWNED_SECRETS}" | tr ',' ' '); do
             sync_secret "$name"
           done
+          if [ "${#staged_pending[@]}" -gt 0 ]; then
+            pending_list=""
+            for pending_name in "${staged_pending[@]}"; do
+              if [ -n "$pending_list" ]; then
+                pending_list="${pending_list}, ${pending_name}"
+              else
+                pending_list="${pending_name}"
+              fi
+            done
+            echo "::error::Staged promotion refused pending Secret Manager changes for: ${pending_list}. Publish the rotation separately before retrying the staged rollout."
+            exit 1
+          fi
 
       # Plain (non-Secret-Manager) environment values read from GitHub secrets,
       # for keys that are not credentials. Written to a private file so no
@@ -1005,14 +1105,51 @@ jobs:
             .
 
       - name: Push Docker image
+        id: pushed_image
         if: inputs.prebuilt_image == ''
         env:
           IMAGE: ${{ inputs.image }}
         run: |
           set -euo pipefail
           image="${IMAGE:-${GCLOUD_REGION}-docker.pkg.dev/${GCLOUD_PROJECT_ID}/cloud-run/${SERVICE_NAME}}"
-          docker push "${image}:${DEPLOY_SHA}"
+          if [ "$SNEAT_STAGED_PROMOTION" = true ] && [ "$DRY_RUN" != true ]; then
+            # Use the manifest digest acknowledged by this push. Looking the
+            # tag up afterward could pick up a concurrent writer's image.
+            push_result="$(mktemp)"
+            docker push "${image}:${DEPLOY_SHA}" | tee "$push_result"
+            digest="$(awk -v tag="${DEPLOY_SHA}:" '$1 == tag && $2 == "digest:" && $4 == "size:" { print $3 }' "$push_result")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+              { echo "::error::Docker push did not return one manifest digest for the deployed commit"; exit 1; }
+            printf 'immutable_image=%s@%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+          else
+            docker push "${image}:${DEPLOY_SHA}"
+          fi
           docker push "${image}:latest"
+
+      - name: Check protected promotion checkout path
+        if: inputs.sneat_staged_promotion && !inputs.dry_run
+        run: |
+          test ! -e .sneat-promotion-workflow && test ! -L .sneat-promotion-workflow
+
+      - name: Checkout protected Sneat promotion workflow
+        if: inputs.sneat_staged_promotion && !inputs.dry_run
+        uses: actions/checkout@v7
+        with:
+          repository: sneat-co/sneat-go
+          ref: ${{ github.workflow_sha }}
+          path: .sneat-promotion-workflow
+          persist-credentials: false
+
+      - name: Verify protected Sneat promotion script
+        if: inputs.sneat_staged_promotion && !inputs.dry_run
+        working-directory: .sneat-promotion-workflow
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          script=.github/scripts/sneat-promote.py
+          test -f "$script" && test ! -L "$script"
+          git ls-tree HEAD -- "$script" | grep -Eq '^100(644|755) blob '
+          test -z "$(git status --porcelain --untracked-files=all -- .github/scripts)"
 
       # Optional secrets: bind only the ones that already exist in Secret
       # Manager, so deploys don't break before the owner creates them (an
@@ -1136,6 +1273,7 @@ jobs:
           echo "${runtime_sa} can read every bound secret"
 
       - name: Deploy to Cloud Run
+        id: deploy_revision
         env:
           CRON_SWEEP_SECRET: ${{ secrets.CRON_SWEEP_SECRET }}
           ENV_VARS_INPUT: ${{ inputs.env_vars }}
@@ -1144,6 +1282,7 @@ jobs:
           IMAGE: ${{ inputs.image }}
           MIN_INSTANCES: ${{ inputs.min_instances }}
           MAX_INSTANCES: ${{ inputs.max_instances }}
+          PUSHED_IMAGE: ${{ steps.pushed_image.outputs.immutable_image }}
         run: |
           set -euo pipefail
           if [ -n "${SCHEDULER_JOB}" ] && [ -z "${SCHEDULER_OIDC_SERVICE_ACCOUNT}" ] && [ -z "${CRON_SWEEP_SECRET}" ]; then
@@ -1231,12 +1370,60 @@ jobs:
             REVISION_FLAGS=("--revision-suffix=${REVISION_SUFFIX}")
           fi
           image_ref="${PREBUILT_IMAGE:-${image}:${DEPLOY_SHA}}"
+          TRAFFIC_FLAGS=(--allow-unauthenticated)
+          if [ "$SNEAT_STAGED_PROMOTION" = true ]; then
+            TRAFFIC_FLAGS=(--no-traffic "--update-labels=sneat-source-sha=${DEPLOY_SHA}")
+            if [ "$DRY_RUN" = true ]; then
+              image_ref="${image}@sha256:<digest-from-push>"
+              echo '# Verify the immutable digest returned by docker push and confirm one untagged serving predecessor.' >> "${RUNNER_TEMP}/dry-run-plan.log"
+            else
+              fail() { echo "::error::$*"; exit 1; }
+              [[ "${PUSHED_IMAGE#"$image"@}" =~ ^sha256:[0-9a-f]{64}$ ]] &&
+                [ "${PUSHED_IMAGE%@*}" = "$image" ] ||
+                fail "staging requires the immutable digest from the image push"
+              grep -Fxq "SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$env_file" ||
+                fail "staged revision does not bind the current deployment attempt"
+              candidate="$SERVICE_NAME-$REVISION_SUFFIX"
+              service="$(gcloud run services describe "$SERVICE_NAME" --region="$GCLOUD_REGION" \
+                --project="$GCLOUD_PROJECT_ID" --format=json)"
+              route="$(jq -er --arg name "$SERVICE_NAME" --arg url "$EXISTING_URL" --arg candidate "$candidate" '
+                select(.metadata.name == $name and (.metadata.uid | type == "string" and test("^[A-Za-z0-9-]+$")))
+                | select((.metadata.generation | type == "number" and . > 0)
+                         and .metadata.generation == .status.observedGeneration)
+                | select(.status.url == $url and any(.status.conditions[]; .type == "Ready" and .status == "True"))
+                | select(all(.spec.traffic[]?; (.tag // "") == ""))
+                | .metadata.uid as $uid
+                | .status.traffic
+                | select(type == "array")
+                | select(all(.[]; ((.tag // "") == "" and (.url // "") == "")
+                                 and (if has("percent") then .percent == 0 or .percent == 100 else true end)))
+                | map(select(.percent == 100)) as $active
+                | select(($active | length) == 1)
+                | $active[0].revisionName as $previous
+                | select(($previous | type == "string" and startswith($name + "-") and test("^[a-z0-9-]+$"))
+                         and $previous != $candidate)
+                | [$uid, $previous] | @tsv
+              ' <<< "$service")" || fail "could not identify one ready serving predecessor for staging"
+              read -r service_uid predecessor <<< "$route"
+              image_ref="$PUSHED_IMAGE"
+              {
+                printf '### Sneat staging intent\n\n'
+                printf 'The deployment verifies the staged revision and traffic separately.\n\n'
+                printf -- '- Source commit %s\n' "$DEPLOY_SHA"
+                printf -- '- Service UID %s\n' "$service_uid"
+                printf -- '- Serving predecessor %s\n' "$predecessor"
+                printf -- '- Expected revision %s\n' "$candidate"
+                printf -- '- Expected image %s\n' "$image_ref"
+                printf -- '- Deployment attempt %s-%s\n\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
 
           gcloud run deploy "${SERVICE_NAME}" \
             --image="$image_ref" \
             --platform=managed \
             --region="${GCLOUD_REGION}" \
-            --allow-unauthenticated \
+            "${TRAFFIC_FLAGS[@]}" \
             --min-instances="${MIN_INSTANCES}" \
             --max-instances="${MAX_INSTANCES}" \
             --memory=512Mi \
@@ -1247,6 +1434,21 @@ jobs:
             ${SA_FLAGS[@]+"${SA_FLAGS[@]}"} \
             ${SECRET_FLAGS[@]+"${SECRET_FLAGS[@]}"} \
             --project="${GCLOUD_PROJECT_ID}"
+
+          if [ "$SNEAT_STAGED_PROMOTION" = true ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo '# Run the protected Sneat admission checks before the conditional traffic switch.' >> "${RUNNER_TEMP}/dry-run-plan.log"
+              exit 0
+            fi
+            {
+              printf 'source_sha=%s\n' "$DEPLOY_SHA"
+              printf 'predecessor=%s\n' "$predecessor"
+              printf 'candidate=%s\n' "$candidate"
+              printf 'immutable_image=%s\n' "$image_ref"
+              printf 'service_uid=%s\n' "$service_uid"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # First-ever deploy only: the URL did not exist beforehand, so this
           # revision booted with no SNEAT_TASKS_BASE_URL and the delayer fell back
@@ -1264,8 +1466,27 @@ jobs:
               --project="${GCLOUD_PROJECT_ID}"
           fi
 
-          # Avoid setIamPolicy when the direct, unconditional grant already exists.
-          # If the read fails, retain the best-effort grant and warning below.
+      # Failed staging or a refused promotion can leave the predecessor pinned.
+      # Keep that pin until protected recovery. After a successful switch, the
+      # hook must verify the sole serving candidate and restore LATEST to it.
+      - name: Check and promote staged Sneat revision
+        if: inputs.sneat_staged_promotion && !inputs.dry_run
+        working-directory: .sneat-promotion-workflow
+        env:
+          SNEAT_PROMOTION_SOURCE_SHA: ${{ steps.deploy_revision.outputs.source_sha }}
+          SNEAT_PROMOTION_PREDECESSOR: ${{ steps.deploy_revision.outputs.predecessor }}
+          SNEAT_PROMOTION_REVISION: ${{ steps.deploy_revision.outputs.candidate }}
+          SNEAT_PROMOTION_IMAGE: ${{ steps.deploy_revision.outputs.immutable_image }}
+          SNEAT_PROMOTION_SERVICE_UID: ${{ steps.deploy_revision.outputs.service_uid }}
+          SNEAT_PROMOTION_GUARDS: ${{ inputs.sneat_promotion_guards }}
+          COMMITTEDME_DAILY_API_KEY_LIVE: ${{ secrets.COMMITTEDME_DAILY_API_KEY_LIVE }}
+        run: python3 -Es .github/scripts/sneat-promote.py
+
+      - name: Ensure Cloud Tasks invoker binding
+        run: |
+          set -euo pipefail
+          INVOKER_SA="cloud-tasks-invoker@${GCLOUD_PROJECT_ID}.iam.gserviceaccount.com"
+          # Keep the existing best-effort grant after successful promotion.
           if policy="$(gcloud run services get-iam-policy "${SERVICE_NAME}" \
               --region="${GCLOUD_REGION}" --project="${GCLOUD_PROJECT_ID}" --format=json)" &&
               jq -e --arg member "serviceAccount:${INVOKER_SA}" \
@@ -1378,16 +1599,35 @@ jobs:
 
       - name: Show service URL and revision
         id: url
+        env:
+          STAGED_REVISION: ${{ steps.deploy_revision.outputs.candidate }}
+          STAGED_IMAGE: ${{ steps.deploy_revision.outputs.immutable_image }}
+          STAGED_SERVICE_UID: ${{ steps.deploy_revision.outputs.service_uid }}
         run: |
           set -euo pipefail
           SERVICE_URL=$(gcloud run services describe "${SERVICE_NAME}" --region="${GCLOUD_REGION}" --project="${GCLOUD_PROJECT_ID}" --format='value(status.url)')
-          REVISION=$(gcloud run services describe "${SERVICE_NAME}" --region="${GCLOUD_REGION}" --project="${GCLOUD_PROJECT_ID}" --format='value(status.latestReadyRevisionName)')
+          if [ "$SNEAT_STAGED_PROMOTION" = true ] && [ "$DRY_RUN" != true ]; then
+            service="$(gcloud run services describe "$SERVICE_NAME" --region="$GCLOUD_REGION" \
+              --project="$GCLOUD_PROJECT_ID" --format=json)"
+            jq -e --arg uid "$STAGED_SERVICE_UID" --arg revision "$STAGED_REVISION" '
+              .metadata.uid == $uid and .metadata.generation == .status.observedGeneration
+              and ([.status.traffic[] | select(.percent > 0) | [.revisionName, .percent]] == [[$revision, 100]])
+            ' <<< "$service" >/dev/null ||
+              { echo "::error::promoted revision is not the sole serving revision"; exit 1; }
+            REVISION="$STAGED_REVISION"
+          else
+            REVISION=$(gcloud run services describe "${SERVICE_NAME}" --region="${GCLOUD_REGION}" --project="${GCLOUD_PROJECT_ID}" --format='value(status.latestReadyRevisionName)')
+          fi
           echo "Service deployed to: ${SERVICE_URL}"
           if [ "$DRY_RUN" = true ]; then
             observation="[dry-run] Planned revision: service=${SERVICE_NAME} revision=${SERVICE_NAME}-${REVISION_SUFFIX:-<server-assigned>} requested_image=${PREBUILT_IMAGE:-<build from caller ref>} caller_ref=${DEPLOY_SHA}; deployed image and source origin are unverified"
           else
             observed_image="$(gcloud run revisions describe "$REVISION" --region="$GCLOUD_REGION" --project="$GCLOUD_PROJECT_ID" --format='value(status.imageDigest)')"
             [ -n "$observed_image" ] || { echo "::error::Cloud Run returned no deployed revision image"; exit 1; }
+            if [ "$SNEAT_STAGED_PROMOTION" = true ] && [ "$observed_image" != "$STAGED_IMAGE" ]; then
+              echo "::error::promoted revision does not serve the staged image"
+              exit 1
+            fi
             if [ -n "$PREBUILT_IMAGE" ]; then
               observation="Reused image deployment: service=${SERVICE_NAME} revision=${REVISION} requested_image=${PREBUILT_IMAGE} observed_image=${observed_image} caller_ref=${DEPLOY_SHA} url=${SERVICE_URL}; source origin is supplied by the trusted caller"
             else
