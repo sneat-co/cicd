@@ -86,6 +86,7 @@ case "$1 $2 $3" in
     esac ;;
   "run deploy "*)
     printf '%s\0' "$@" > "$d/deploy-argv"
+    [ -z "${FAKE_FAIL_DEPLOY:-}" ] || exit 1
     [ -f "$d/service_url" ] || echo "https://svc-abc-ew.a.run.app" > "$d/service_url" ;;
   "run services get-iam-policy")
     [ -z "${FAKE_RUN_POLICY_UNREADABLE:-}" ] || exit 1
@@ -217,6 +218,8 @@ for mutation in ("Sync tokens from GitHub secrets to Secret Manager", "Push Dock
     assert reuse < names.index(mutation), mutation
 stage = names.index("Deploy to Cloud Run")
 promote = names.index("Check and promote staged Sneat revision")
+for step in ("Sync tokens from GitHub secrets to Secret Manager", "Push Docker image"):
+    assert names.index("Validate deploy inputs") < names.index(step), step
 assert names.index("Verify protected Sneat promotion script") < stage < promote
 for step in ("Ensure Cloud Tasks invoker binding", "Configure Cloud Scheduler job",
              "Verify Cloud Run service and datastore health", "Validate deployment"):
@@ -225,6 +228,11 @@ for step in ("Ensure Cloud Tasks invoker binding", "Configure Cloud Scheduler jo
 [ "$(cond 'Check and promote staged Sneat revision')" = "inputs.sneat_staged_promotion && !inputs.dry_run" ] || fail "hook must be staged, live only"
 [ "$(yq -r '.on.workflow_call.inputs.sneat_staged_promotion.default' "$workflow")" = false ] || fail "staging must default off"
 [ "$(yq -r '.on.workflow_call.inputs.sneat_promotion_guards.default' "$workflow")" = '' ] || fail "guards must default empty"
+yq -o=json '.jobs.deploy.steps[] | select(.name == "Validate deploy inputs") | .env' "$workflow" |
+  jq -e --arg presence "\${{ startsWith(inputs.sneat_promotion_guards, '{') && endsWith(inputs.sneat_promotion_guards, '}') }}" '
+    .SNEAT_PROMOTION_GUARDS_PRESENT == $presence and
+    ([to_entries[] | select(.value | contains("inputs.sneat_promotion_guards")) | .key] == ["SNEAT_PROMOTION_GUARDS_PRESENT"])
+  ' >/dev/null || fail "input validation receives receipt presence only"
 [ "$(yq -r '.jobs.deploy.steps[] | select(.name == "Checkout protected Sneat promotion workflow") | .with.ref' "$workflow")" = '${{ github.workflow_sha }}' ] || fail "the hook checkout must use the protected workflow commit, independent of source"
 yq -o=json '.jobs.deploy.steps[] | select(.name == "Check and promote staged Sneat revision") | .env' "$workflow" |
   jq -e 'keys == ["COMMITTEDME_DAILY_API_KEY_LIVE", "SNEAT_PROMOTION_GUARDS", "SNEAT_PROMOTION_IMAGE",
@@ -349,7 +357,8 @@ staged_platform=(SNEAT_STAGED_PROMOTION=true GCLOUD_PROJECT_ID=sneat-eur3-1 GCLO
   SERVICE_NAME=sneat-app REVISION_SUFFIX=gh-42-1 GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=1)
 staged_caller=(GITHUB_REPOSITORY=sneat-co/sneat-go GITHUB_REF=refs/heads/main GITHUB_REF_PROTECTED=true
   GITHUB_WORKFLOW_REF=sneat-co/sneat-go/.github/workflows/deploy-cloudrun.yml@refs/heads/main
-  GITHUB_WORKFLOW_SHA=abcdef0123456789abcdef0123456789abcdef01 GITHUB_EVENT_NAME=workflow_dispatch)
+  GITHUB_WORKFLOW_SHA=abcdef0123456789abcdef0123456789abcdef01 GITHUB_EVENT_NAME=workflow_dispatch
+  SNEAT_PROMOTION_GUARDS_PRESENT=true ENV_VARS_INPUT=SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=42-1)
 reset; run_step "$V" "${valid_env[@]}" "${staged_platform[@]}" "${staged_caller[@]}"
 ok "protected manual source SHA may differ from the checked-out workflow SHA"
 reset; run_step "$V" "${valid_env[@]}" "${staged_platform[@]}" "${staged_caller[@]}" GITHUB_EVENT_NAME=workflow_run \
@@ -363,6 +372,24 @@ for invalid in GITHUB_REPOSITORY=sneat-co/other GITHUB_REF=refs/heads/topic GITH
   reset; run_step "$V" "${valid_env[@]}" "${staged_platform[@]}" "${staged_caller[@]}" "$invalid"
   bad "reject staging with $invalid"
   [ ! -s "$fake/calls.log" ] || fail "invalid staging called gcloud"
+done
+
+for dry_run in true false; do
+  reset; run_step "$V" "${valid_env[@]}" "${staged_platform[@]}" "${staged_caller[@]}" DRY_RUN="$dry_run" \
+    $'ENV_VARS_INPUT=  SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=42-1\r\nUNRELATED=value'
+  ok "accept the staged receipt and current attempt in dry_run=$dry_run"
+  reset; run_step "$V" "${valid_env[@]}" "${staged_platform[@]}" "${staged_caller[@]}" DRY_RUN="$dry_run" \
+    SNEAT_PROMOTION_GUARDS_PRESENT=false
+  bad "reject a missing guard receipt in dry_run=$dry_run"
+  has "$OUT" "staged promotion requires a guard receipt"
+  for invalid in ENV_VARS_INPUT= ENV_VARS_INPUT=SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=42-2 \
+    $'ENV_VARS_INPUT=SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=42-1\nSNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=42-1' \
+    GITHUB_RUN_ATTEMPT=2; do
+    reset; run_step "$V" "${valid_env[@]}" "${staged_platform[@]}" "${staged_caller[@]}" DRY_RUN="$dry_run" "$invalid"
+    bad "reject the missing, duplicate or stale attempt in dry_run=$dry_run"
+    has "$OUT" "staged promotion requires exactly one environment assignment for the current deployment attempt"
+    [ ! -s "$fake/calls.log" ] || fail "invalid staged input called gcloud"
+  done
 done
 
 reset; run_step "Push Docker image" "${staged_platform[@]}" IMAGE= FAKE_PUSH_RESULT="$SHA: digest: $DIGEST size: 762"
@@ -799,6 +826,23 @@ for field in "source_sha=$SHA" "predecessor=sneat-app-old" "candidate=sneat-app-
   "immutable_image=$staged_image" "service_uid=service-uid"; do
   has "$(cat "$work/gh_output")" "$field"
 done
+
+reset; prep_deploy; staged_service
+run_step "$D" "${staged_env[@]}" FAKE_FAIL_DEPLOY=1 \
+  ENV_VARS_INPUT=$'SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=42-1\nEXAMPLE=synthetic-config'
+bad "failed staging retains sanitized intent without reporting promotion"
+intent="$(cat "$work/summary")"
+has "$intent" '### Sneat staging intent'
+for field in "Source commit $SHA" 'Service UID service-uid' 'Serving predecessor sneat-app-old' \
+  'Expected revision sneat-app-gh-42-1' "Expected image $staged_image" 'Deployment attempt 42-1'; do
+  has "$intent" "$field"
+done
+hasnt "$intent" 'synthetic-config'
+hasnt "$intent" 'promoted'
+hasnt "$intent" 'serving 100%'
+[ ! -s "$work/gh_output" ] || fail "failed staging wrote promotion inputs"
+hasnt "$(calls)" 'update-traffic'
+
 for invalid in PUSHED_IMAGE= PUSHED_IMAGE="$staged_image_repo:$SHA" PUSHED_IMAGE="$PREBUILT" \
   ENV_VARS_INPUT=SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=42-2; do
   reset; prep_deploy; staged_service

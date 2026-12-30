@@ -350,6 +350,8 @@ jobs:
       - name: Validate deploy inputs
         env:
           IMAGE: ${{ inputs.image }}
+          # Keep the receipt values scoped to the protected promotion step.
+          SNEAT_PROMOTION_GUARDS_PRESENT: ${{ startsWith(inputs.sneat_promotion_guards, '{') && endsWith(inputs.sneat_promotion_guards, '}') }}
           SCHEDULER_PATH: ${{ inputs.scheduler_path }}
           SCHEDULER_CRON: ${{ inputs.scheduler_cron }}
           SCHEDULER_CREATE_PAUSED: ${{ inputs.scheduler_create_paused }}
@@ -401,6 +403,16 @@ jobs:
               [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] &&
               [[ "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*-[1-9][0-9]*$ ]] ||
               fail "staged promotion requires a new image from an exact commit and a named revision for this attempt"
+            [ "$SNEAT_PROMOTION_GUARDS_PRESENT" = true ] || fail "staged promotion requires a guard receipt"
+            # Use the same whitespace handling as deployment. More than one
+            # matching line cannot equal the expected single assignment.
+            attempt_assignment="$(awk '/^[[:space:]]*SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=/ {
+              sub(/^[[:space:]]*/, "")
+              sub(/\r$/, "")
+              print
+            }' <<< "$ENV_VARS_INPUT")"
+            [ "$attempt_assignment" = "SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ] ||
+              fail "staged promotion requires exactly one environment assignment for the current deployment attempt"
           fi
           [ -n "$WIF_PROVIDER" ] || fail "wif_provider is required"
           [ -n "$DEPLOYER_SA" ] || fail "deployer_sa is required"
@@ -907,6 +919,8 @@ jobs:
       # roles).
       #
       # Only OWNED secrets are synced. A shared secret is never written here.
+      # Keep owned-secret rotations out of staged rollouts, including pending
+      # sync changes. Serving instances that start during staging can read :latest.
       #
       # Bot-token naming invariant: the GitHub Actions secret, the Secret
       # Manager secret (before any prefix) and the Cloud Run environment variable
@@ -1343,6 +1357,16 @@ jobs:
               ' <<< "$service")" || fail "could not identify one ready serving predecessor for staging"
               read -r service_uid predecessor <<< "$route"
               image_ref="$PUSHED_IMAGE"
+              {
+                printf '### Sneat staging intent\n\n'
+                printf 'The deployment verifies the staged revision and traffic separately.\n\n'
+                printf -- '- Source commit %s\n' "$DEPLOY_SHA"
+                printf -- '- Service UID %s\n' "$service_uid"
+                printf -- '- Serving predecessor %s\n' "$predecessor"
+                printf -- '- Expected revision %s\n' "$candidate"
+                printf -- '- Expected image %s\n' "$image_ref"
+                printf -- '- Deployment attempt %s-%s\n\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+              } >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
 
@@ -1393,6 +1417,9 @@ jobs:
               --project="${GCLOUD_PROJECT_ID}"
           fi
 
+      # Failed staging or a refused promotion can leave the predecessor pinned.
+      # Keep that pin until protected recovery. After a successful switch, the
+      # hook must verify the sole serving candidate and restore LATEST to it.
       - name: Check and promote staged Sneat revision
         if: inputs.sneat_staged_promotion && !inputs.dry_run
         working-directory: .sneat-promotion-workflow
