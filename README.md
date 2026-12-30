@@ -444,9 +444,17 @@ machines instead:
       runs-on: ${{ vars.CI_RUNS_ON }}
 ```
 
-`CI_RUNS_ON` holds JSON, for example `["self-hosted","cup1ai"]`. Without the
-input, with an empty variable, or in a public repository, the jobs stay on
-`ubuntu-latest`, so code from a public pull request never reaches your machines.
+`CI_RUNS_ON` holds JSON, for example `["self-hosted","cup1ai"]` (one label needs
+its quotes too: `"cup1ai"`). Without the input, with an empty variable, in a
+scheduled run, or in a public repository, the jobs stay on `ubuntu-latest`, so
+code from a public pull request never reaches your machines.
+
+**Every job needs a fresh machine**, for example a new container per job. These
+workflows were written for GitHub's throwaway machines: they put an access token
+in the user's git settings while modules download, install `wb` into the user's
+Go folder, and cache the user's pnpm store. On a machine that keeps its disk or
+runs two jobs as one user, a cancelled job could leave the token behind and jobs
+could disturb each other.
 
 ## Versioning
 
