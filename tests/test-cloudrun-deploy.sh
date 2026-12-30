@@ -1302,6 +1302,8 @@ dry "Dry-run plan" SERVICE_URL=https://svc-dry-run.a.run.app VALIDATE_PATH=/cicd
 plan="$(cat "$rt/dry-run-plan.log")"
 has "$plan" "docker build -t europe-west3-docker.pkg.dev/test-proj/cloud-run/svc:$SHA -t europe-west3-docker.pkg.dev/test-proj/cloud-run/svc:latest ."
 has "$plan" "gcloud run deploy svc --image=europe-west3-docker.pkg.dev/test-proj/cloud-run/svc:$SHA"
+has "$plan" "--allow-unauthenticated"
+hasnt "$plan" "--no-traffic"
 hasnt "$plan" "--revision-suffix"
 has "$plan" "--set-secrets=A=P__A:latest --set-secrets=S=S:latest"
 has "$plan" "--set-secrets=MAP=explicit-secret:7"
@@ -1334,5 +1336,24 @@ hasnt "$plan" "$PREBUILT:$SHA"
 hasnt "$plan" "docker build"
 hasnt "$plan" "docker push"
 hasnt "$plan" "run services update"
+
+: > "$rt/dry-run-plan.log"
+: > "$work/gh_output"
+dry "Push Docker image" "${staged_platform[@]}" IMAGE=
+dry "$D" "${staged_env[@]}" PUSHED_IMAGE=
+dry "Dry-run plan" "${staged_platform[@]}" SERVICE_URL=https://svc-dry-run.a.run.app VALIDATE_PATH=/cicd/validate
+plan="$(cat "$work/summary")"
+staged_command="$(grep '^gcloud run deploy sneat-app ' <<< "$plan")"
+has "$staged_command" "--image=$staged_image_repo@sha256:<digest-from-push>"
+has "$staged_command" "--no-traffic --update-labels=sneat-source-sha=$SHA"
+has "$staged_command" "--revision-suffix=gh-42-1"
+hasnt "$staged_command" "--allow-unauthenticated"
+hasnt "$staged_command" "--tag"
+case "$plan" in
+  *'Verify the immutable digest returned by docker push'*"$staged_command"*'Run the protected Sneat admission checks before the conditional traffic switch'*) ;;
+  *) fail "staged dry-run plan must put the digest check before staging and admission before promotion" ;;
+esac
+[ ! -s "$work/gh_output" ] || fail "staged dry run wrote a live promotion receipt"
+hasnt "$plan" "update-traffic"
 
 echo "OK: ${checks} cloudrun-deploy step runs passed"

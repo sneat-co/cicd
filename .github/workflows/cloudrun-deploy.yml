@@ -1308,37 +1308,42 @@ jobs:
           fi
           image_ref="${PREBUILT_IMAGE:-${image}:${DEPLOY_SHA}}"
           TRAFFIC_FLAGS=(--allow-unauthenticated)
-          if [ "$SNEAT_STAGED_PROMOTION" = true ] && [ "$DRY_RUN" != true ]; then
-            fail() { echo "::error::$*"; exit 1; }
-            [[ "${PUSHED_IMAGE#"$image"@}" =~ ^sha256:[0-9a-f]{64}$ ]] &&
-              [ "${PUSHED_IMAGE%@*}" = "$image" ] ||
-              fail "staging requires the immutable digest from the image push"
-            grep -Fxq "SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$env_file" ||
-              fail "staged revision does not bind the current deployment attempt"
-            candidate="$SERVICE_NAME-$REVISION_SUFFIX"
-            service="$(gcloud run services describe "$SERVICE_NAME" --region="$GCLOUD_REGION" \
-              --project="$GCLOUD_PROJECT_ID" --format=json)"
-            route="$(jq -er --arg name "$SERVICE_NAME" --arg url "$EXISTING_URL" --arg candidate "$candidate" '
-              select(.metadata.name == $name and (.metadata.uid | type == "string" and test("^[A-Za-z0-9-]+$")))
-              | select((.metadata.generation | type == "number" and . > 0)
-                       and .metadata.generation == .status.observedGeneration)
-              | select(.status.url == $url and any(.status.conditions[]; .type == "Ready" and .status == "True"))
-              | select(all(.spec.traffic[]?; (.tag // "") == ""))
-              | .metadata.uid as $uid
-              | .status.traffic
-              | select(type == "array")
-              | select(all(.[]; ((.tag // "") == "" and (.url // "") == "")
-                               and (if has("percent") then .percent == 0 or .percent == 100 else true end)))
-              | map(select(.percent == 100)) as $active
-              | select(($active | length) == 1)
-              | $active[0].revisionName as $previous
-              | select(($previous | type == "string" and startswith($name + "-") and test("^[a-z0-9-]+$"))
-                       and $previous != $candidate)
-              | [$uid, $previous] | @tsv
-            ' <<< "$service")" || fail "could not identify one ready serving predecessor for staging"
-            read -r service_uid predecessor <<< "$route"
-            image_ref="$PUSHED_IMAGE"
+          if [ "$SNEAT_STAGED_PROMOTION" = true ]; then
             TRAFFIC_FLAGS=(--no-traffic "--update-labels=sneat-source-sha=${DEPLOY_SHA}")
+            if [ "$DRY_RUN" = true ]; then
+              image_ref="${image}@sha256:<digest-from-push>"
+              echo '# Verify the immutable digest returned by docker push and confirm one untagged serving predecessor.' >> "${RUNNER_TEMP}/dry-run-plan.log"
+            else
+              fail() { echo "::error::$*"; exit 1; }
+              [[ "${PUSHED_IMAGE#"$image"@}" =~ ^sha256:[0-9a-f]{64}$ ]] &&
+                [ "${PUSHED_IMAGE%@*}" = "$image" ] ||
+                fail "staging requires the immutable digest from the image push"
+              grep -Fxq "SNEAT_CLOUD_RUN_DEPLOY_ATTEMPT=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$env_file" ||
+                fail "staged revision does not bind the current deployment attempt"
+              candidate="$SERVICE_NAME-$REVISION_SUFFIX"
+              service="$(gcloud run services describe "$SERVICE_NAME" --region="$GCLOUD_REGION" \
+                --project="$GCLOUD_PROJECT_ID" --format=json)"
+              route="$(jq -er --arg name "$SERVICE_NAME" --arg url "$EXISTING_URL" --arg candidate "$candidate" '
+                select(.metadata.name == $name and (.metadata.uid | type == "string" and test("^[A-Za-z0-9-]+$")))
+                | select((.metadata.generation | type == "number" and . > 0)
+                         and .metadata.generation == .status.observedGeneration)
+                | select(.status.url == $url and any(.status.conditions[]; .type == "Ready" and .status == "True"))
+                | select(all(.spec.traffic[]?; (.tag // "") == ""))
+                | .metadata.uid as $uid
+                | .status.traffic
+                | select(type == "array")
+                | select(all(.[]; ((.tag // "") == "" and (.url // "") == "")
+                                 and (if has("percent") then .percent == 0 or .percent == 100 else true end)))
+                | map(select(.percent == 100)) as $active
+                | select(($active | length) == 1)
+                | $active[0].revisionName as $previous
+                | select(($previous | type == "string" and startswith($name + "-") and test("^[a-z0-9-]+$"))
+                         and $previous != $candidate)
+                | [$uid, $previous] | @tsv
+              ' <<< "$service")" || fail "could not identify one ready serving predecessor for staging"
+              read -r service_uid predecessor <<< "$route"
+              image_ref="$PUSHED_IMAGE"
+            fi
           fi
 
           gcloud run deploy "${SERVICE_NAME}" \
@@ -1357,7 +1362,11 @@ jobs:
             ${SECRET_FLAGS[@]+"${SECRET_FLAGS[@]}"} \
             --project="${GCLOUD_PROJECT_ID}"
 
-          if [ "$SNEAT_STAGED_PROMOTION" = true ] && [ "$DRY_RUN" != true ]; then
+          if [ "$SNEAT_STAGED_PROMOTION" = true ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo '# Run the protected Sneat admission checks before the conditional traffic switch.' >> "${RUNNER_TEMP}/dry-run-plan.log"
+              exit 0
+            fi
             {
               printf 'source_sha=%s\n' "$DEPLOY_SHA"
               printf 'predecessor=%s\n' "$predecessor"
