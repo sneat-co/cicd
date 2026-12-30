@@ -49,6 +49,11 @@ runs:
         key: ${{ runner.os }}-pnpm-${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.working-directory)) }}
         restore-keys: ${{ runner.os }}-pnpm-
 
+    - name: Private cache for native addons
+      if: ${{ runner.environment == 'self-hosted' }}
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/native-cache.sh"'
+
     - name: Install dependencies
       if: ${{ inputs.install == 'true' }}
       shell: bash
