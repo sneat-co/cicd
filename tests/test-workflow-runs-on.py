@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = """${{ fromJSON((github.event.repository.private && inputs.runs-on) || '"ubuntu-latest"') }}"""
 WORKFLOWS = {
+    'cf-deploy.yml': 1,
     'nx-ci.yml': 1,
     'firestore-collections.yml': 1,
     'go-storage-driver-boundary.yml': 3,
