@@ -456,9 +456,13 @@ Go folder, and cache the user's pnpm store. On a machine that keeps its disk or
 runs two jobs as one user, a cancelled job could leave the token behind and jobs
 could disturb each other.
 
-`cf-deploy.yml` also hands your Cloudflare token to that machine. If jobs wait
-there for a free slot, the wait counts against `timeout-minutes`: raise it, so
-that a deploy is not cut off in the middle.
+`cf-deploy.yml` also hands your Cloudflare token to that machine, and to a build
+with `goprivate` its Go token, which stays until the machine is gone.
+
+Time in GitHub's queue does not count against `timeout-minutes`. But a machine
+can accept a job and then make it wait in a job-started hook
+(`ACTIONS_RUNNER_HOOK_JOB_STARTED`), for example for a free slot. That wait does
+count: raise the limit on such machines, or the job ends before its first step.
 
 ## Versioning
 
