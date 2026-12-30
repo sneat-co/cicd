@@ -919,8 +919,11 @@ jobs:
       # roles).
       #
       # Only OWNED secrets are synced. A shared secret is never written here.
-      # Keep owned-secret rotations out of staged rollouts, including pending
-      # sync changes. Serving instances that start during staging can read :latest.
+      # When sneat_staged_promotion is true, this step never writes to Secret
+      # Manager: it compares each non-empty owned secret with :latest and
+      # refuses any pending rotation, missing secret, or unreadable version
+      # before the candidate revision is deployed, because serving instances
+      # that start during staging can read :latest.
       #
       # Bot-token naming invariant: the GitHub Actions secret, the Secret
       # Manager secret (before any prefix) and the Cloud Run environment variable
@@ -952,15 +955,19 @@ jobs:
           # deploy that introduces a new secret fails with "Permission denied on
           # secret ... for Revision service account". Self-contained: does not
           # rely on a project-level grant existing.
-          if [ -n "${RUNTIME_SA}" ]; then
-            runtime_sa="${RUNTIME_SA}"
-          else
-            project_number="$(gcloud projects describe "$project" --format='value(projectNumber)')"
-            runtime_sa="${project_number}-compute@developer.gserviceaccount.com"
+          runtime_sa=""
+          if [ "${SNEAT_STAGED_PROMOTION:-false}" != "true" ]; then
+            if [ -n "${RUNTIME_SA}" ]; then
+              runtime_sa="${RUNTIME_SA}"
+            else
+              project_number="$(gcloud projects describe "$project" --format='value(projectNumber)')"
+              runtime_sa="${project_number}-compute@developer.gserviceaccount.com"
+            fi
           fi
           digest() {
             if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1
           }
+          staged_pending=()
           sync_secret() {
             local name="$1"
             local sm="${SECRET_PREFIX}${name}"
@@ -971,6 +978,36 @@ jobs:
             value="${value%x}"
             if [ -z "$value" ]; then
               echo "· ${label}: no GitHub secret set — leaving Secret Manager untouched"
+              return 0
+            fi
+            if [ "${SNEAT_STAGED_PROMOTION:-false}" = "true" ]; then
+              if [ "${DRY_RUN}" = "true" ]; then
+                echo "· ${label}: [dry-run] staged promotion — pending rotations would be refused without writing to Secret Manager"
+                return 0
+              fi
+              if ! gcloud secrets describe "$sm" --project="$project" >/dev/null 2>&1; then
+                echo "· ${label}: missing in Secret Manager"
+                staged_pending+=("${label}")
+                return 0
+              fi
+              local current_file="${values_dir}/.current"
+              rm -f "$current_file"
+              if ! gcloud secrets versions access latest --secret="$sm" --project="$project" >"$current_file" 2>/dev/null; then
+                rm -f "$current_file"
+                echo "· ${label}: cannot read latest Secret Manager version"
+                staged_pending+=("${label}")
+                return 0
+              fi
+              local current_digest value_digest
+              current_digest="$(digest < "$current_file")"
+              rm -f "$current_file"
+              value_digest="$(digest < "$values_dir/$name")"
+              if [[ "$current_digest" =~ ^[0-9a-f]{64}$ ]] && [ "$current_digest" = "$value_digest" ]; then
+                echo "· ${label}: unchanged"
+              else
+                echo "· ${label}: differs from latest Secret Manager version"
+                staged_pending+=("${label}")
+              fi
               return 0
             fi
             if [ "${DRY_RUN}" = "true" ]; then
@@ -1012,6 +1049,18 @@ jobs:
           for name in $(printf '%s' "${OWNED_SECRETS}" | tr ',' ' '); do
             sync_secret "$name"
           done
+          if [ "${#staged_pending[@]}" -gt 0 ]; then
+            pending_list=""
+            for pending_name in "${staged_pending[@]}"; do
+              if [ -n "$pending_list" ]; then
+                pending_list="${pending_list}, ${pending_name}"
+              else
+                pending_list="${pending_name}"
+              fi
+            done
+            echo "::error::Staged promotion refused pending Secret Manager changes for: ${pending_list}. Publish the rotation separately before retrying the staged rollout."
+            exit 1
+          fi
 
       # Plain (non-Secret-Manager) environment values read from GitHub secrets,
       # for keys that are not credentials. Written to a private file so no

@@ -54,6 +54,8 @@ case "$1 $2 $3" in
   "secrets versions access")
     name=""
     for a in "$@"; do case "$a" in --secret=*) name="${a#--secret=}" ;; esac; done
+    case ",${FAKE_FAIL_ACCESS:-}," in *,1,*|*,"$name",*) echo "ERROR: simulated access failure for $name" >&2; exit 1 ;; esac
+    [ -f "$d/secrets/$name" ] || exit 1
     cat "$d/secrets/$name" ;;
   "secrets versions describe")
     name=""
@@ -150,6 +152,7 @@ run_step() {
   local script="$work/step.sh"
   yq -r ".jobs.deploy.steps[] | select(.name == \"$name\") | .run" "$workflow" > "$script"
   [ -s "$script" ] && [ "$(cat "$script")" != "null" ] || { echo "no such step: $name" >&2; exit 1; }
+  [ -x "$fakebin/gcloud" ] || { echo "fake gcloud missing: $fakebin/gcloud" >&2; exit 1; }
   set +e
   OUT="$(cd "$sandbox" && env -i PATH="$fakebin:$PATH" HOME="$work" FAKE_DIR="$fake" \
     RUNNER_TEMP="$rt" GITHUB_OUTPUT="$work/gh_output" GITHUB_STEP_SUMMARY="$work/summary" \
@@ -598,6 +601,249 @@ reset
 run_step "$S" OWNED_SECRETS="A" 'ALL_SECRETS_JSON='
 ok "empty secrets context"
 has "$OUT" "· A: no GitHub secret set"
+
+# --- Staged promotion owned-secret refusal -----------------------------------
+
+staged_failures=0
+staged_case_ok=1
+staged_case_name=""
+staged_all_out=""
+staged_secret_values=()
+begin_staged_case() {
+  staged_case_name="$1"
+  staged_case_ok=1
+}
+staged_record_fail() {
+  if [ "$staged_case_ok" -eq 1 ]; then
+    echo "FAIL [${staged_case_name}]: $1" >&2
+    echo "--- last output (exit ${CODE}) ---" >&2
+    echo "${OUT:-<none>}" >&2
+    if [ -f "$fake/calls.log" ]; then
+      echo "--- gcloud calls ---" >&2
+      cat "$fake/calls.log" >&2
+    fi
+  else
+    echo "FAIL [${staged_case_name}]: $1" >&2
+  fi
+  staged_case_ok=0
+}
+end_staged_case() {
+  if [ "$staged_case_ok" -eq 1 ]; then
+    echo "PASS: ${staged_case_name}"
+  else
+    staged_failures=$((staged_failures + 1))
+  fi
+}
+s_ok() { [ "$CODE" -eq 0 ] || staged_record_fail "$1 (expected success, got exit ${CODE})"; }
+s_bad() { [ "$CODE" -ne 0 ] || staged_record_fail "$1 (expected failure, got exit 0)"; }
+s_has() { grep -Fq -- "$2" <<< "$1" || staged_record_fail "expected to find: $2"; }
+s_hasnt() { if grep -Fq -- "$2" <<< "$1"; then staged_record_fail "did not expect to find: $2"; fi; }
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then printf '%s' "$1" | sha256sum; else printf '%s' "$1" | shasum -a 256; fi | cut -d' ' -f1
+}
+assert_no_staged_writes() {
+  [ "$(count_calls 'secrets create')" = "0" ] || staged_record_fail "logged secrets create"
+  [ "$(count_calls 'versions add')" = "0" ] || staged_record_fail "logged versions add"
+  [ "$(count_calls 'add-iam-policy-binding')" = "0" ] || staged_record_fail "logged add-iam-policy-binding"
+  [ "$(count_calls 'run deploy')" = "0" ] || staged_record_fail "logged run deploy"
+}
+assert_no_value_leak_in() {
+  local haystack="$1" val="$2" line digest
+  while IFS= read -r line; do
+    [ -z "$line" ] || s_hasnt "$haystack" "$line"
+  done <<< "$val"
+  digest="$(sha256_of "$val")"
+  s_hasnt "$haystack" "$digest"
+}
+record_staged_output() {
+  staged_all_out="${staged_all_out}"$'\n'"${OUT}"
+  shift 0
+  local v
+  for v in "$@"; do
+    staged_secret_values+=("$v")
+  done
+}
+
+begin_staged_case "AC1 changed: staged refuses pending secret change with no writes or deploy"
+reset
+put_secret SECRET_A "synthetic-old-1"
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false OWNED_SECRETS="SECRET_A" 'ALL_SECRETS_JSON={"SECRET_A":"synthetic-new-1"}'
+record_staged_output "synthetic-old-1" "synthetic-new-1"
+s_bad "staged changed secret must fail"
+[ "$(grep -Ec '^::error(::| )' <<< "$OUT" || true)" = "1" ] || staged_record_fail "expected exactly one ::error line"
+err_line="$(grep -E '^::error(::| )' <<< "$OUT" || true)"
+s_has "$err_line" "SECRET_A"
+assert_no_staged_writes
+[ "$(cat "$fake/secrets/SECRET_A")" = "synthetic-old-1" ] || staged_record_fail "Secret Manager value was modified"
+[ ! -s "$fake/env-leak.log" ] || staged_record_fail "gcloud inherited ALL_SECRETS_JSON"
+end_staged_case
+
+begin_staged_case "AC1 missing: staged refuses missing secret with no writes or deploy"
+reset
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false OWNED_SECRETS="SECRET_MISSING" 'ALL_SECRETS_JSON={"SECRET_MISSING":"synthetic-missing-1"}'
+record_staged_output "synthetic-missing-1"
+s_bad "staged missing secret must fail"
+[ "$(grep -Ec '^::error(::| )' <<< "$OUT" || true)" = "1" ] || staged_record_fail "expected exactly one ::error line"
+err_line="$(grep -E '^::error(::| )' <<< "$OUT" || true)"
+s_has "$err_line" "SECRET_MISSING"
+assert_no_staged_writes
+[ ! -e "$fake/secrets/SECRET_MISSING" ] || staged_record_fail "missing secret was created"
+end_staged_case
+
+begin_staged_case "AC1 unreadable: staged fails closed on versions access error without saying unchanged"
+reset
+put_secret SECRET_UNREADABLE "synthetic-unreadable-1"
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false OWNED_SECRETS="SECRET_UNREADABLE" FAKE_FAIL_ACCESS=1 'ALL_SECRETS_JSON={"SECRET_UNREADABLE":"synthetic-unreadable-1"}'
+record_staged_output "synthetic-unreadable-1"
+s_bad "staged unreadable secret must fail"
+[ "$(grep -Ec '^::error(::| )' <<< "$OUT" || true)" = "1" ] || staged_record_fail "expected exactly one ::error line"
+err_line="$(grep -E '^::error(::| )' <<< "$OUT" || true)"
+s_has "$err_line" "SECRET_UNREADABLE"
+s_hasnt "$OUT" "unchanged"
+assert_no_staged_writes
+end_staged_case
+
+begin_staged_case "AC1 several: staged lists all pending secret names in one ::error"
+reset
+put_secret SECRET_SAME "synthetic-same-multi"
+put_secret SECRET_ONE "synthetic-old-one"
+put_secret SECRET_UNREAD "synthetic-unread-multi"
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false \
+  OWNED_SECRETS="SECRET_SAME SECRET_ONE SECRET_TWO SECRET_UNREAD" \
+  FAKE_FAIL_ACCESS=SECRET_UNREAD \
+  'ALL_SECRETS_JSON={"SECRET_SAME":"synthetic-same-multi","SECRET_ONE":"synthetic-new-one","SECRET_TWO":"synthetic-missing-two","SECRET_UNREAD":"synthetic-unread-multi"}'
+record_staged_output "synthetic-same-multi" "synthetic-old-one" "synthetic-new-one" "synthetic-missing-two" "synthetic-unread-multi"
+s_bad "staged multiple pending secrets must fail"
+[ "$(grep -Ec '^::error(::| )' <<< "$OUT" || true)" = "1" ] || staged_record_fail "expected exactly one ::error line"
+err_line="$(grep -E '^::error(::| )' <<< "$OUT" || true)"
+s_has "$err_line" "SECRET_ONE"
+s_has "$err_line" "SECRET_TWO"
+s_has "$err_line" "SECRET_UNREAD"
+s_hasnt "$err_line" "SECRET_SAME"
+assert_no_staged_writes
+end_staged_case
+
+begin_staged_case "AC1 unchanged: staged passes with no writes when secret matches"
+reset
+put_secret SECRET_SAME "synthetic-same-1"
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false OWNED_SECRETS="SECRET_SAME" 'ALL_SECRETS_JSON={"SECRET_SAME":"synthetic-same-1"}'
+record_staged_output "synthetic-same-1"
+s_ok "staged unchanged secret must pass"
+s_has "$OUT" "· SECRET_SAME: unchanged"
+assert_no_staged_writes
+end_staged_case
+
+begin_staged_case "AC1 unchanged trailing newline: staged compares trailing newline bytes accurately"
+reset
+nl_val=$'synthetic-pem-line1\nsynthetic-pem-line2\n'
+nl_no_trail=$'synthetic-pem-line1\nsynthetic-pem-line2'
+printf '%s' "$nl_val" > "$fake/secrets/SECRET_NL"
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false OWNED_SECRETS="SECRET_NL" \
+  'ALL_SECRETS_JSON={"SECRET_NL":"synthetic-pem-line1\nsynthetic-pem-line2\n"}'
+record_staged_output "$nl_val"
+s_ok "staged unchanged trailing newline secret must pass"
+s_has "$OUT" "· SECRET_NL: unchanged"
+assert_no_staged_writes
+reset
+printf '%s' "$nl_val" > "$fake/secrets/SECRET_NL"
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false OWNED_SECRETS="SECRET_NL" \
+  'ALL_SECRETS_JSON={"SECRET_NL":"synthetic-pem-line1\nsynthetic-pem-line2"}'
+record_staged_output "$nl_no_trail"
+s_bad "staged trailing newline mismatch must fail"
+err_line="$(grep -E '^::error(::| )' <<< "$OUT" || true)"
+s_has "$err_line" "SECRET_NL"
+assert_no_staged_writes
+end_staged_case
+
+begin_staged_case "AC1 no leak: synthetic secret values and SHA-256 digests absent from all staged outputs"
+for secret_val in "${staged_secret_values[@]}"; do
+  assert_no_value_leak_in "$staged_all_out" "$secret_val"
+done
+end_staged_case
+
+begin_staged_case "AC2 empty GitHub value: staged leaves Secret Manager untouched and passes"
+reset
+put_secret SECRET_EMPTY "synthetic-existing-1"
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false OWNED_SECRETS="SECRET_EMPTY" 'ALL_SECRETS_JSON={}'
+s_ok "staged unset GitHub secret must pass"
+s_has "$OUT" "· SECRET_EMPTY: no GitHub secret set — leaving Secret Manager untouched"
+assert_no_staged_writes
+[ "$(cat "$fake/secrets/SECRET_EMPTY")" = "synthetic-existing-1" ] || staged_record_fail "existing Secret Manager value was modified"
+reset
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false OWNED_SECRETS="SECRET_EMPTY" 'ALL_SECRETS_JSON={"SECRET_EMPTY":""}'
+s_ok "staged empty GitHub secret must pass"
+s_has "$OUT" "· SECRET_EMPTY: no GitHub secret set — leaving Secret Manager untouched"
+assert_no_staged_writes
+end_staged_case
+
+begin_staged_case "AC3 operator guidance: error tells operator to publish rotation separately before retrying"
+reset
+put_secret SECRET_ROTATE "synthetic-old-ac3"
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=false OWNED_SECRETS="SECRET_ROTATE" 'ALL_SECRETS_JSON={"SECRET_ROTATE":"synthetic-new-ac3"}'
+s_bad "staged rotation must fail"
+err_line="$(grep -E '^::error(::| )' <<< "$OUT" || true)"
+s_has "$err_line" "SECRET_ROTATE"
+s_has "$err_line" "Publish the rotation separately before retrying"
+assert_no_staged_writes
+assert_no_value_leak_in "$OUT" "synthetic-old-ac3"
+assert_no_value_leak_in "$OUT" "synthetic-new-ac3"
+end_staged_case
+
+begin_staged_case "AC4 staged dry run: prints pending rotations would be refused with no writes and exit 0"
+reset
+put_secret SECRET_DRY "synthetic-old-dry"
+run_step "$S" SNEAT_STAGED_PROMOTION=true DRY_RUN=true OWNED_SECRETS="SECRET_DRY" 'ALL_SECRETS_JSON={"SECRET_DRY":"synthetic-new-dry"}'
+s_ok "staged dry run must pass"
+s_has "$OUT" "would be refused"
+assert_no_staged_writes
+[ "$(cat "$fake/secrets/SECRET_DRY")" = "synthetic-old-dry" ] || staged_record_fail "staged dry run modified secret"
+assert_no_value_leak_in "$OUT" "synthetic-old-dry"
+assert_no_value_leak_in "$OUT" "synthetic-new-dry"
+end_staged_case
+
+begin_staged_case "AC5 not staged: changed value publishes exactly one versions add"
+reset
+put_secret SECRET_LIVE "synthetic-old-live"
+run_step "$S" SNEAT_STAGED_PROMOTION=false DRY_RUN=false OWNED_SECRETS="SECRET_LIVE" 'ALL_SECRETS_JSON={"SECRET_LIVE":"synthetic-new-live"}'
+s_ok "non-staged changed secret must pass"
+[ "$(count_calls 'versions add')" = "1" ] || staged_record_fail "expected exactly one versions add call"
+[ "$(cat "$fake/secrets/SECRET_LIVE")" = "synthetic-new-live" ] || staged_record_fail "changed value was not stored"
+s_has "$OUT" "· SECRET_LIVE: new version added"
+assert_no_value_leak_in "$OUT" "synthetic-old-live"
+assert_no_value_leak_in "$OUT" "synthetic-new-live"
+end_staged_case
+
+begin_staged_case "AC6 workflow order and comment: sync step precedes deploy step and comment mentions refusal"
+OUT="$(yq -o=json '.jobs.deploy.steps | map(.name)' "$workflow" | python3 -c '
+import json, sys
+names = json.load(sys.stdin)
+sync_i = names.index("Sync tokens from GitHub secrets to Secret Manager")
+deploy_i = names.index("Deploy to Cloud Run")
+assert sync_i < deploy_i, f"sync ({sync_i}) must precede deploy ({deploy_i})"
+' 2>&1)" || staged_record_fail "sync step does not precede deploy step"
+OUT="$(python3 - "$workflow" <<'PY_COMMENT' 2>&1
+import sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    lines = fh.readlines()
+idx = next(i for i, line in enumerate(lines) if line.strip() == "- name: Sync tokens from GitHub secrets to Secret Manager")
+comment = []
+j = idx - 1
+while j >= 0 and (lines[j].lstrip().startswith("#") or lines[j].strip() == ""):
+    if lines[j].lstrip().startswith("#"):
+        comment.append(lines[j])
+    elif comment:
+        break
+    j -= 1
+text = "".join(reversed(comment)).lower()
+assert "refus" in text, f"comment above sync step does not mention refusal: {text!r}"
+PY_COMMENT
+)" || staged_record_fail "comment above sync step does not mention refusal"
+end_staged_case
+
+if [ "$staged_failures" -gt 0 ]; then
+  echo "FAIL: ${staged_failures} staged-sync test case(s) failed" >&2
+  exit 1
+fi
 
 # --- Plain environment values ------------------------------------------------------
 
