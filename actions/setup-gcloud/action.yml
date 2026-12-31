@@ -1,0 +1,10 @@
+name: Set up gcloud
+description: >-
+  Put a pinned Google Cloud CLI on PATH when the machine has none. GitHub's
+  ubuntu-latest has gcloud and is left alone; self-hosted runners do not.
+  Google's own setup-gcloud is not on the organisation's Actions allowlist.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: bash "$GITHUB_ACTION_PATH/setup-gcloud.sh"
