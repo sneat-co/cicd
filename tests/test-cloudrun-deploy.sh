@@ -657,6 +657,28 @@ run_step "$C"
 bad "default compute account is checked"
 has "$OUT" "serviceAccount:123456789-compute@developer.gserviceaccount.com"
 
+# --- Last check before deployment ---------------------------------------------------------
+P="Run the caller's last check before deployment"
+[ "$(cond "$P")" = "\${{ inputs.pre_deploy_cmd != '' && !inputs.dry_run }}" ] || fail "last check condition"
+yq -o=json '.jobs.deploy.steps | map(.name)' "$workflow" | python3 -c '
+import json, sys
+names = json.load(sys.stdin)
+assert names.index(sys.argv[1]) + 1 == names.index("Deploy to Cloud Run")
+' "$P" || fail "the last check must be directly before the deploy"
+secrets_json='{"ROOM_KEY":"k1","OTHER_KEY":"k2"}'
+reset
+run_step "$P" PRE_DEPLOY_CMD='echo "room=$ROOM_KEY other=${OTHER_KEY:-none} all=${ALL_SECRETS_JSON:-none}"' PRE_DEPLOY_SECRETS=ROOM_KEY ALL_SECRETS_JSON="$secrets_json"
+ok "last check passes"
+has "$OUT" "room=k1 other=none all=none"
+run_step "$P" PRE_DEPLOY_CMD='false; echo after' PRE_DEPLOY_SECRETS= ALL_SECRETS_JSON="$secrets_json"
+bad "a failing last check stops the deploy"
+hasnt "$OUT" "after"
+run_step "$P" PRE_DEPLOY_CMD='echo ran' PRE_DEPLOY_SECRETS=MISSING_KEY ALL_SECRETS_JSON="$secrets_json"
+bad "an unset secret stops the deploy"
+hasnt "$OUT" "ran"
+run_step "$P" PRE_DEPLOY_CMD='echo ran' PRE_DEPLOY_SECRETS='lower' ALL_SECRETS_JSON="$secrets_json"
+bad "a lower-case secret name is refused"
+
 # --- Deploy ----------------------------------------------------------------------------
 
 P="Check prebuilt image exists"

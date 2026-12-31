@@ -299,7 +299,25 @@ on:
           Machines to run on, as the JSON that `runs-on` takes, for example
           `["self-hosted","cup1ai"]`. Pass the CI_RUNS_ON variable. Empty,
           or a public calling repository, means GitHub's ubuntu-latest. The
-          machine needs Docker and receives production deploy access.
+          machine needs Docker. It receives production deploy access and,
+          through `secrets: inherit`, every secret the caller can read.
+        type: string
+        required: false
+        default: ""
+      pre_deploy_cmd:
+        description: >-
+          Optional shell command run from the checked-out commit right before
+          the new revision is deployed; a failure stops the deploy. Use it for
+          a check that a wait for a machine or a build would make stale.
+          Skipped in a dry run.
+        type: string
+        required: false
+        default: ""
+      pre_deploy_secrets:
+        description: >-
+          Whitespace-separated GitHub secret names that pre_deploy_cmd gets as
+          environment variables. It sees no other secret, and an unset one
+          stops the deploy.
         type: string
         required: false
         default: ""
@@ -1147,6 +1165,27 @@ jobs:
             exit 1
           fi
           echo "${runtime_sa} can read every bound secret"
+
+      # Keep this directly before the deploy: its answer goes stale.
+      - name: Run the caller's last check before deployment
+        if: ${{ inputs.pre_deploy_cmd != '' && !inputs.dry_run }}
+        env:
+          PRE_DEPLOY_CMD: ${{ inputs.pre_deploy_cmd }}
+          PRE_DEPLOY_SECRETS: ${{ inputs.pre_deploy_secrets }}
+          ALL_SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          set -euo pipefail
+          all_secrets_json="${ALL_SECRETS_JSON:-}"
+          [ -n "$all_secrets_json" ] || all_secrets_json='{}'
+          unset ALL_SECRETS_JSON
+          for name in $PRE_DEPLOY_SECRETS; do
+            [[ "$name" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { echo "::error::pre_deploy_secrets: '${name}' must be an upper-case name"; exit 1; }
+            value="$(jq -j --arg k "$name" '.[$k] // ""' <<< "$all_secrets_json"; printf x)"
+            value="${value%x}"
+            [ -n "$value" ] || { echo "::error::pre_deploy_secrets: ${name} is not set"; exit 1; }
+            export "${name}=${value}"
+          done
+          bash -euo pipefail -c "$PRE_DEPLOY_CMD"
 
       - name: Deploy to Cloud Run
         env:
