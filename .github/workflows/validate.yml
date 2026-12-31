@@ -43,6 +43,9 @@ jobs:
       - name: Run cloudrun-deploy workflow tests
         run: tests/test-cloudrun-deploy.sh
 
+      - name: Test the gcloud installer
+        run: tests/test-setup-gcloud.sh
+
       - name: Run renovate-copilot-fix tests
         run: actions/renovate-copilot-fix/renovate-copilot-fix.test.sh
 

@@ -294,6 +294,34 @@ on:
         type: boolean
         required: false
         default: false
+      runs-on:
+        description: >-
+          Machines to run on, as the JSON that `runs-on` takes, for example
+          `["self-hosted","cup1ai"]`. Pass the CI_RUNS_ON variable. Empty,
+          or a public calling repository, means GitHub's ubuntu-latest. The
+          machine needs Docker, jq, curl and python3. It receives production deploy access and,
+          through `secrets: inherit`, every secret the caller can read.
+        type: string
+        required: false
+        default: ""
+      pre_deploy_cmd:
+        description: >-
+          Optional shell command run from the checked-out commit right before
+          the new revision is deployed; a failure stops the deploy. Use it for
+          a check that a wait for a machine or a build would make stale.
+          Skipped in a dry run.
+        type: string
+        required: false
+        default: ""
+      pre_deploy_secrets:
+        description: >-
+          Whitespace-separated GitHub secret names that pre_deploy_cmd gets as
+          environment variables; an unset one stops the deploy. The step passes
+          no other secret, but it is not a sandbox: the command runs in the
+          deploy job, with its Google login.
+        type: string
+        required: false
+        default: ""
     outputs:
       service_url:
         description: URL of the deployed service
@@ -305,7 +333,7 @@ on:
 jobs:
   deploy:
     name: Deploy to Cloud Run
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && inputs.runs-on) || '"ubuntu-latest"') }}
     outputs:
       service_url: ${{ steps.url.outputs.service_url }}
       revision: ${{ steps.url.outputs.revision }}
@@ -336,8 +364,21 @@ jobs:
       id-token: 'write'
 
     steps:
+      # A tool missing on a self-hosted machine must stop the job here, not
+      # after secrets were written or traffic moved.
+      - name: Check required tools
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          tools=(jq curl python3)
+          [ -n "$PREBUILT_IMAGE" ] || tools+=(docker)
+          for tool in "${tools[@]}"; do
+            command -v "$tool" >/dev/null || { echo "::error::this machine has no ${tool}"; exit 1; }
+          done
+
       - name: Validate deploy inputs
         env:
+          PRE_DEPLOY_SECRETS: ${{ inputs.pre_deploy_secrets }}
           IMAGE: ${{ inputs.image }}
           SCHEDULER_PATH: ${{ inputs.scheduler_path }}
           SCHEDULER_CRON: ${{ inputs.scheduler_cron }}
@@ -391,6 +432,7 @@ jobs:
           check_names shared_secrets "$SHARED_SECRETS"
           check_names required_secrets "$REQUIRED_SECRETS"
           check_names env_from_secrets "$ENV_FROM_SECRETS"
+          check_names pre_deploy_secrets "${PRE_DEPLOY_SECRETS:-}"
           list_contains_name() {
             local wanted="$1" list="$2" item
             for item in $(printf '%s' "$list" | tr ',' ' '); do
@@ -815,10 +857,14 @@ jobs:
 
       # NOTE: google-github-actions/setup-gcloud is NOT on the org's Actions
       # allowlist (only auth@* is), and referencing a disallowed action fails
-      # the whole run at startup. gcloud is preinstalled on ubuntu-latest, so
-      # inline the two things setup-gcloud did: authenticate the CLI from the
-      # auth step's credentials file and set the project.
-      - name: Configure gcloud (preinstalled on runner)
+      # the whole run at startup. Our own action installs the CLI where the
+      # machine has none; the next step does the other two things Google's
+      # action did: authenticate the CLI and set the project.
+      - name: Set up gcloud
+        if: ${{ !inputs.dry_run }}
+        uses: sneat-co/cicd/actions/setup-gcloud@c0b1a688c9a9a46ec4d958002b1efad089c78006
+
+      - name: Configure gcloud
         if: ${{ !inputs.dry_run }}
         env:
           CREDENTIALS_FILE: ${{ steps.auth.outputs.credentials_file_path }}
@@ -1134,6 +1180,27 @@ jobs:
             exit 1
           fi
           echo "${runtime_sa} can read every bound secret"
+
+      # Keep this directly before the deploy: its answer goes stale.
+      - name: Run the caller's last check before deployment
+        if: ${{ inputs.pre_deploy_cmd != '' && !inputs.dry_run }}
+        env:
+          PRE_DEPLOY_CMD: ${{ inputs.pre_deploy_cmd }}
+          PRE_DEPLOY_SECRETS: ${{ inputs.pre_deploy_secrets }}
+          ALL_SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          set -euo pipefail
+          all_secrets_json="${ALL_SECRETS_JSON:-}"
+          [ -n "$all_secrets_json" ] || all_secrets_json='{}'
+          unset ALL_SECRETS_JSON
+          # The names were validated in the first steps.
+          for name in $(printf '%s' "$PRE_DEPLOY_SECRETS" | tr ',' ' '); do
+            value="$(jq -j --arg k "$name" '.[$k] // ""' <<< "$all_secrets_json"; printf x)"
+            value="${value%x}"
+            [ -n "$value" ] || { echo "::error::pre_deploy_secrets: ${name} is not set"; exit 1; }
+            export "${name}=${value}"
+          done
+          bash -euo pipefail -c "$PRE_DEPLOY_CMD"
 
       - name: Deploy to Cloud Run
         env:
