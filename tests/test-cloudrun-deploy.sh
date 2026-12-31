@@ -200,9 +200,9 @@ yq -o=json '.jobs.deploy.steps | map(.name)' "$workflow" | python3 -c '
 import json, sys
 names = json.load(sys.stdin)
 guard = names.index("Check deterministic revision service")
-assert names.index("Configure gcloud (preinstalled on runner)") < guard
+assert names.index("Configure gcloud") < guard
 reuse = names.index("Check prebuilt image exists")
-assert names.index("Configure gcloud (preinstalled on runner)") < reuse
+assert names.index("Configure gcloud") < reuse
 for mutation in ("Sync tokens from GitHub secrets to Secret Manager", "Push Docker image", "Deploy to Cloud Run"):
     assert guard < names.index(mutation), mutation
     assert reuse < names.index(mutation), mutation

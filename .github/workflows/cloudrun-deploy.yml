@@ -294,6 +294,15 @@ on:
         type: boolean
         required: false
         default: false
+      runs-on:
+        description: >-
+          Machines to run on, as the JSON that `runs-on` takes, for example
+          `["self-hosted","cup1ai"]`. Pass the CI_RUNS_ON variable. Empty,
+          or a public calling repository, means GitHub's ubuntu-latest. The
+          machine needs Docker and receives production deploy access.
+        type: string
+        required: false
+        default: ""
     outputs:
       service_url:
         description: URL of the deployed service
@@ -305,7 +314,7 @@ on:
 jobs:
   deploy:
     name: Deploy to Cloud Run
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && inputs.runs-on) || '"ubuntu-latest"') }}
     outputs:
       service_url: ${{ steps.url.outputs.service_url }}
       revision: ${{ steps.url.outputs.revision }}
@@ -815,10 +824,14 @@ jobs:
 
       # NOTE: google-github-actions/setup-gcloud is NOT on the org's Actions
       # allowlist (only auth@* is), and referencing a disallowed action fails
-      # the whole run at startup. gcloud is preinstalled on ubuntu-latest, so
-      # inline the two things setup-gcloud did: authenticate the CLI from the
-      # auth step's credentials file and set the project.
-      - name: Configure gcloud (preinstalled on runner)
+      # the whole run at startup. Our own action installs the CLI where the
+      # machine has none; the next step does the other two things Google's
+      # action did: authenticate the CLI and set the project.
+      - name: Set up gcloud
+        if: ${{ !inputs.dry_run }}
+        uses: sneat-co/cicd/actions/setup-gcloud@c0b1a688c9a9a46ec4d958002b1efad089c78006
+
+      - name: Configure gcloud
         if: ${{ !inputs.dry_run }}
         env:
           CREDENTIALS_FILE: ${{ steps.auth.outputs.credentials_file_path }}
