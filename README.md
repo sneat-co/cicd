@@ -462,7 +462,7 @@ with `goprivate` its Go token, which stays until the machine is gone.
 
 `cloudrun-deploy.yml` hands the machine production deploy access and, because it is
 called with `secrets: inherit`, every secret the calling repository can read. The
-machine needs Docker; `gcloud` is installed when missing. A check made in an
+machine needs Docker, `jq`, `curl` and `python3`; `gcloud` is installed when missing. A check made in an
 earlier job goes stale while the deploy waits for a machine: repeat it in
 `pre_deploy_cmd`, which runs right before the new revision is deployed.
 

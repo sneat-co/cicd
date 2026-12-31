@@ -191,6 +191,7 @@ done
 [ "$(yq -r '.on.workflow_call.inputs.prebuilt_image.required' "$workflow")" = false ] || fail "prebuilt image must be optional"
 [ "$(yq -r '.on.workflow_call.inputs.prebuilt_image.default' "$workflow")" = '' ] || fail "prebuilt image must default empty"
 [ "$(yq -r '.jobs.deploy.env.PREBUILT_IMAGE' "$workflow")" = "\${{ inputs.prebuilt_image }}" ] || fail "prebuilt image must enter shell through env"
+[ "$(cond 'Set up gcloud')" = "\${{ !inputs.dry_run }}" ] || fail "gcloud setup condition"
 [ "$(cond 'Check deterministic revision service')" = "inputs.revision_suffix != ''" ] || fail "existing-service guard must be opt-in and include dry run"
 [ "$(yq -r '.on.workflow_call.inputs.revision_suffix.type' "$workflow")" = string ] || fail "revision suffix must be a string"
 [ "$(yq -r '.on.workflow_call.inputs.revision_suffix.required' "$workflow")" = false ] || fail "revision suffix must be optional"
@@ -200,7 +201,7 @@ yq -o=json '.jobs.deploy.steps | map(.name)' "$workflow" | python3 -c '
 import json, sys
 names = json.load(sys.stdin)
 guard = names.index("Check deterministic revision service")
-assert names.index("Configure gcloud") < guard
+assert names.index("Set up gcloud") + 1 == names.index("Configure gcloud") < guard
 reuse = names.index("Check prebuilt image exists")
 assert names.index("Configure gcloud") < reuse
 for mutation in ("Sync tokens from GitHub secrets to Secret Manager", "Push Docker image", "Deploy to Cloud Run"):
@@ -396,6 +397,7 @@ has "$OUT" "must be an upper-case environment variable name"
 reset; run_step "$V" "${valid_env[@]}" SHARED_SECRETS="Mixed_Case"; bad "mixed-case shared name"
 reset; run_step "$V" "${valid_env[@]}" REQUIRED_SECRETS="a_b"; bad "lower-case required name"
 reset; run_step "$V" "${valid_env[@]}" ENV_FROM_SECRETS="a_b"; bad "lower-case env_from_secrets name"
+reset; run_step "$V" "${valid_env[@]}" PRE_DEPLOY_SECRETS="a_b"; bad "lower-case pre_deploy_secrets name"
 reset; run_step "$V" "${valid_env[@]}" OWNED_SECRETS="A_ONE"; bad "owned secrets without a prefix"
 has "$OUT" "owned_secrets need a secret_prefix"
 reset; run_step "$V" "${valid_env[@]}" OWNED_SECRETS="A_ONE" ALLOW_UNPREFIXED_SECRETS=true; ok "unprefixed owned secrets, confirmed"
@@ -676,8 +678,23 @@ hasnt "$OUT" "after"
 run_step "$P" PRE_DEPLOY_CMD='echo ran' PRE_DEPLOY_SECRETS=MISSING_KEY ALL_SECRETS_JSON="$secrets_json"
 bad "an unset secret stops the deploy"
 hasnt "$OUT" "ran"
-run_step "$P" PRE_DEPLOY_CMD='echo ran' PRE_DEPLOY_SECRETS='lower' ALL_SECRETS_JSON="$secrets_json"
-bad "a lower-case secret name is refused"
+
+# --- Required tools ------------------------------------------------------------------------
+T="Check required tools"
+[ "$(cond "$T")" = "\${{ !inputs.dry_run }}" ] || fail "tool check condition"
+[ "$(yq -r '.jobs.deploy.steps[0].name' "$workflow")" = "$T" ] || fail "the tool check must come first"
+tools="$work/tools"
+mkdir -p "$tools"
+for tool in bash jq curl python3; do ln -sf "$(command -v "$tool")" "$tools/$tool"; done
+run_step "$T" PATH="$tools" PREBUILT_IMAGE="$PREBUILT"
+ok "a prebuilt image needs no docker"
+run_step "$T" PATH="$tools"
+bad "an image build needs docker"
+has "$OUT" "this machine has no docker"
+rm "$tools/jq"
+run_step "$T" PATH="$tools" PREBUILT_IMAGE="$PREBUILT"
+bad "jq is required"
+has "$OUT" "this machine has no jq"
 
 # --- Deploy ----------------------------------------------------------------------------
 

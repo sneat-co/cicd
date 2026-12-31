@@ -299,7 +299,7 @@ on:
           Machines to run on, as the JSON that `runs-on` takes, for example
           `["self-hosted","cup1ai"]`. Pass the CI_RUNS_ON variable. Empty,
           or a public calling repository, means GitHub's ubuntu-latest. The
-          machine needs Docker. It receives production deploy access and,
+          machine needs Docker, jq, curl and python3. It receives production deploy access and,
           through `secrets: inherit`, every secret the caller can read.
         type: string
         required: false
@@ -316,8 +316,9 @@ on:
       pre_deploy_secrets:
         description: >-
           Whitespace-separated GitHub secret names that pre_deploy_cmd gets as
-          environment variables. It sees no other secret, and an unset one
-          stops the deploy.
+          environment variables; an unset one stops the deploy. The step passes
+          no other secret, but it is not a sandbox: the command runs in the
+          deploy job, with its Google login.
         type: string
         required: false
         default: ""
@@ -363,8 +364,21 @@ jobs:
       id-token: 'write'
 
     steps:
+      # A tool missing on a self-hosted machine must stop the job here, not
+      # after secrets were written or traffic moved.
+      - name: Check required tools
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          tools=(jq curl python3)
+          [ -n "$PREBUILT_IMAGE" ] || tools+=(docker)
+          for tool in "${tools[@]}"; do
+            command -v "$tool" >/dev/null || { echo "::error::this machine has no ${tool}"; exit 1; }
+          done
+
       - name: Validate deploy inputs
         env:
+          PRE_DEPLOY_SECRETS: ${{ inputs.pre_deploy_secrets }}
           IMAGE: ${{ inputs.image }}
           SCHEDULER_PATH: ${{ inputs.scheduler_path }}
           SCHEDULER_CRON: ${{ inputs.scheduler_cron }}
@@ -418,6 +432,7 @@ jobs:
           check_names shared_secrets "$SHARED_SECRETS"
           check_names required_secrets "$REQUIRED_SECRETS"
           check_names env_from_secrets "$ENV_FROM_SECRETS"
+          check_names pre_deploy_secrets "${PRE_DEPLOY_SECRETS:-}"
           list_contains_name() {
             local wanted="$1" list="$2" item
             for item in $(printf '%s' "$list" | tr ',' ' '); do
@@ -1178,8 +1193,8 @@ jobs:
           all_secrets_json="${ALL_SECRETS_JSON:-}"
           [ -n "$all_secrets_json" ] || all_secrets_json='{}'
           unset ALL_SECRETS_JSON
-          for name in $PRE_DEPLOY_SECRETS; do
-            [[ "$name" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { echo "::error::pre_deploy_secrets: '${name}' must be an upper-case name"; exit 1; }
+          # The names were validated in the first steps.
+          for name in $(printf '%s' "$PRE_DEPLOY_SECRETS" | tr ',' ' '); do
             value="$(jq -j --arg k "$name" '.[$k] // ""' <<< "$all_secrets_json"; printf x)"
             value="${value%x}"
             [ -n "$value" ] || { echo "::error::pre_deploy_secrets: ${name} is not set"; exit 1; }
